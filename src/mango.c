@@ -93,6 +93,11 @@
 #include <xcb/xcb_icccm.h>
 #endif
 #include "common/util.h"
+#ifdef LUA_PLUGIN
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+#endif
 
 /* macros */
 #define MAX(A, B) ((A) > (B) ? (A) : (B))
@@ -1009,11 +1014,20 @@ static struct wl_event_source *sync_keymap;
 #include "animation/layer.h"
 #include "animation/tag.h"
 #include "dispatch/bind_define.h"
+#ifdef LUA_PLUGIN
+/* Forward-declare Lua state so dwl-ipc.h (included via ext-protocol/all.h)
+ * can reference it for the IPC->Lua bridge.  The actual definition is in
+ * lua_plugin.h, which is a later include in this same translation unit. */
+static lua_State *L;
+#endif
 #include "ext-protocol/all.h"
 #include "fetch/fetch.h"
 #include "layout/arrange.h"
 #include "layout/horizontal.h"
 #include "layout/vertical.h"
+#ifdef LUA_PLUGIN
+#include "lua_plugin.h"
+#endif
 
 void client_change_mon(Client *c, Monitor *m) {
 	setmon(c, m, c->tags, true);
@@ -1622,6 +1636,10 @@ void applyrules(Client *c) {
 		wlr_scene_node_reparent(&c->scene->node, layers[LyrOverlay]);
 		wlr_scene_node_raise_to_top(&c->scene->node);
 	}
+
+#ifdef LUA_PLUGIN
+	lua_fire_rule_hook(c);
+#endif
 }
 
 void arrangelayer(Monitor *m, struct wl_list *list, struct wlr_box *usable_area,
@@ -2286,6 +2304,9 @@ void cleanuplisteners(void) {
 }
 
 void cleanup(void) {
+#ifdef LUA_PLUGIN
+	lua_plugin_shutdown();
+#endif
 	cleanuplisteners();
 #ifdef XWAYLAND
 	wlr_xwayland_destroy(xwayland);
@@ -3451,6 +3472,21 @@ void // 0.7 custom
 destroynotify(struct wl_listener *listener, void *data) {
 	/* Called when the xdg_toplevel is destroyed. */
 	Client *c = wl_container_of(listener, c, destroy);
+#ifdef LUA_PLUGIN
+	{
+		/* Capture identity info before free(c) */
+		const char *_appid = client_get_appid(c);
+		const char *_title = client_get_title(c);
+		pid_t        _pid   = c->pid;
+		char _appid_buf[256], _title_buf[256];
+		strncpy(_appid_buf, _appid ? _appid : "", sizeof(_appid_buf) - 1);
+		strncpy(_title_buf, _title ? _title : "", sizeof(_title_buf) - 1);
+		_appid_buf[sizeof(_appid_buf)-1] = '\0';
+		_title_buf[sizeof(_title_buf)-1] = '\0';
+		lua_handle_free(c);
+		lua_fire_destroy_hook(_appid_buf, _title_buf, _pid);
+	}
+#endif
 	wl_list_remove(&c->destroy.link);
 	wl_list_remove(&c->set_title.link);
 	wl_list_remove(&c->fullscreen.link);
@@ -3611,6 +3647,9 @@ void focusclient(Client *c, int32_t lift) {
 		}
 	}
 	printstatus();
+#ifdef LUA_PLUGIN
+	lua_fire_focus_hook(c, last_focus_client);
+#endif
 
 	if (!c) {
 
@@ -3757,6 +3796,12 @@ keybinding(uint32_t state, bool locked, uint32_t mods, xkb_keysym_t sym,
 	if (is_keyboard_shortcut_inhibitor(seat->keyboard_state.focused_surface)) {
 		return false;
 	}
+
+#ifdef LUA_PLUGIN
+	if (state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+	    lua_check_keybinding(mods, sym))
+		return 1;
+#endif
 
 	for (ji = 0; ji < config.key_bindings_count; ji++) {
 		if (config.key_bindings_count < 1)
@@ -4231,6 +4276,9 @@ mapnotify(struct wl_listener *listener, void *data) {
 	c->is_pending_open_animation = true;
 	resize(c, c->geom, 0);
 	printstatus();
+#ifdef LUA_PLUGIN
+	lua_fire_hook(HOOK_CLIENT_MAP, c);
+#endif
 }
 
 void maximizenotify(struct wl_listener *listener, void *data) {
@@ -4594,7 +4642,12 @@ void pointerfocus(Client *c, struct wlr_surface *surface, double sx, double sy,
 }
 
 // 修改printstatus函数，接受掩码参数
-void printstatus(void) { wl_signal_emit(&mango_print_status, NULL); }
+void printstatus(void) {
+	wl_signal_emit(&mango_print_status, NULL);
+#ifdef LUA_PLUGIN
+	lua_fire_hook_status();
+#endif
+}
 
 void powermgrsetmode(struct wl_listener *listener, void *data) {
 	struct wlr_output_power_v1_set_mode_event *event = data;
@@ -5824,6 +5877,9 @@ void setup(void) {
 	sync_keymap = wl_event_loop_add_timer(wl_display_get_event_loop(dpy),
 										  synckeymap, NULL);
 #endif
+#ifdef LUA_PLUGIN
+	lua_plugin_init();
+#endif
 }
 
 void startdrag(struct wl_listener *listener, void *data) {
@@ -6126,6 +6182,9 @@ void unmapnotify(struct wl_listener *listener, void *data) {
 	c->next_in_stack = NULL;
 	c->prev_in_stack = NULL;
 
+#ifdef LUA_PLUGIN
+	lua_fire_hook(HOOK_CLIENT_UNMAP, c);
+#endif
 	wlr_scene_node_destroy(&c->scene->node);
 	printstatus();
 	motionnotify(0, NULL, 0, 0, 0, 0);

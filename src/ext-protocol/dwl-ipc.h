@@ -287,6 +287,36 @@ void dwl_ipc_output_dispatch(struct wl_client *client,
 							 const char *arg3, const char *arg4,
 							 const char *arg5) {
 
+#ifdef LUA_PLUGIN
+	/* IPC->Lua bridge: "mmsg -s -d lua,<func_name>[,arg2...]"
+	 * If dispatch == "lua", treat arg1 as a global Lua function name and
+	 * call it with arg2..arg5 as string arguments.
+	 * We check L (the Lua state) to be sure Lua is live.
+	 */
+	if (dispatch && strcmp(dispatch, "lua") == 0) {
+		if (L && arg1 && *arg1) {
+			lua_getglobal(L, arg1);
+			if (lua_isfunction(L, -1)) {
+				int nargs = 0;
+				if (arg2 && *arg2) { lua_pushstring(L, arg2); nargs++; }
+				if (arg3 && *arg3) { lua_pushstring(L, arg3); nargs++; }
+				if (arg4 && *arg4) { lua_pushstring(L, arg4); nargs++; }
+				if (arg5 && *arg5) { lua_pushstring(L, arg5); nargs++; }
+				if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
+					fprintf(stderr, "[lua] ipc call '%s' error: %s\n",
+					        arg1, lua_tostring(L, -1));
+					lua_pop(L, 1);
+				}
+			} else {
+				lua_pop(L, 1);
+				fprintf(stderr, "[lua] ipc: '%s' is not a global function\n",
+				        arg1);
+			}
+		}
+		return;
+	}
+#endif /* LUA_PLUGIN */
+
 	int32_t (*func)(const Arg *);
 	Arg arg;
 	func = parse_func_name((char *)dispatch, &arg, (char *)arg1, (char *)arg2,

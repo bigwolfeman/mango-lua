@@ -40,6 +40,25 @@ libwayland_client_dep = dependency('wayland-client')
 pcre2_dep = dependency('libpcre2-8')
 libscenefx_dep = dependency('scenefx-0.4',version: '>=0.4.1')
 
+# Lua scripting — prefer LuaJIT, fall back to Lua 5.4
+luajit_dep = dependency('luajit', required : false)
+if luajit_dep.found()
+  lua_dep = luajit_dep
+  lua_found = true
+  message('Using LuaJIT for Lua plugin')
+else
+  lua54_dep = dependency('lua-5.4', required : false)
+  if lua54_dep.found()
+    lua_dep = lua54_dep
+    lua_found = true
+    message('Using Lua 5.4 for Lua plugin')
+  else
+    lua_dep = []
+    lua_found = false
+    message('Lua not found — Lua plugin disabled')
+  endif
+endif
+
 
 # 获取版本信息
 git = find_program('git', required : false)
@@ -94,25 +113,34 @@ if get_option('asan')
   link_args += '-fsanitize=address'
 endif
 
+mango_deps = [
+  libm,
+  xcb,
+  xlibs,
+  libscenefx_dep,
+  wayland_server_dep,
+  wlroots_dep,
+  xkbcommon_dep,
+  libinput_dep,
+  libwayland_client_dep,
+  pcre2_dep,
+]
+
+mango_c_args = c_args
+
+if lua_found
+  mango_deps += lua_dep
+  mango_c_args += '-DLUA_PLUGIN'
+endif
+
 executable('mango',
   'src/mango.c',
   'src/common/util.c',
   'src/ext-protocol/wlr_ext_workspace_v1.c',
   wayland_sources,
-  dependencies : [
-    libm,
-    xcb,
-    xlibs,
-    libscenefx_dep,
-    wayland_server_dep,
-    wlroots_dep,
-    xkbcommon_dep,
-    libinput_dep,
-    libwayland_client_dep,
-    pcre2_dep,
-  ],
+  dependencies : mango_deps,
   install : true,
-  c_args : c_args,
+  c_args : mango_c_args,
   link_args : link_args,
 )
 

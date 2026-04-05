@@ -3841,5 +3841,10 @@ int32_t reload_config(const Arg *arg) {
 	parse_config();
 	reset_option();
 	printstatus();
+#ifdef LUA_PLUGIN
+	/* lua_fire_config_reload_hook is defined later in lua_plugin.h (same TU) */
+	extern void lua_fire_config_reload_hook(void);
+	lua_fire_config_reload_hook();
+#endif
 	return 1;
 }
