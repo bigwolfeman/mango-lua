@@ -3,8 +3,9 @@
 ## Single Translation Unit Pattern
 ALL .h files under src/ are `#include`d directly into `mango.c`. There is NO
 separate compilation of these headers. Never create .c files here — use .h only.
-The build system only compiles `src/mango.c` (plus `common/util.c` and
-`ext-protocol/wlr_ext_workspace_v1.c` for separate reasons).
+The build system only compiles `src/mango.c` (plus `common/util.c`,
+`common/json_mini.c`, and `ext-protocol/wlr_ext_workspace_v1.c` for separate
+reasons).
 
 ## Include order in mango.c
 1. System headers (wlr, wayland, xkb, etc.)
@@ -19,7 +20,11 @@ The build system only compiles `src/mango.c` (plus `common/util.c` and
 10. **`#ifdef LUA_PLUGIN` forward-decl of `static lua_State *L;`** — must be BEFORE ext-protocol/all.h so dwl-ipc.h can reference it
 11. `ext-protocol/all.h`
 12. `fetch/fetch.h`, `layout/*.h`
-13. `lua_plugin.h` (ifdef LUA_PLUGIN) — must come LAST after all globals are defined
+13. `lua_plugin.h` (ifdef LUA_PLUGIN) — after all globals are defined
+14. `ui_client.h` (ifdef LUA_PLUGIN) — must come AFTER lua_plugin.h. It
+    references the Lua `L` state, and lua_plugin.h forward-declares
+    `ui_register_lua_api` / `ui_client_init` / `ui_client_shutdown` which
+    ui_client.h defines.
 
 ## Lua Plugin (lua_plugin.h)
 - `lua_plugin_init()` called at end of `setup()`
@@ -32,6 +37,21 @@ The build system only compiles `src/mango.c` (plus `common/util.c` and
   - `printstatus()` → `lua_fire_hook_status()`
   - `keybinding()` → `lua_check_keybinding(mods, sym)` returns 1 if consumed
   - `applyrules()` → `lua_fire_rule_hook(c)` (Tier 1)
+  - `updatetitle()` → `lua_fire_rule_hook(c)` (Phase 2b live rule re-fire, mapped clients only)
+  - `updateappid()` → `lua_fire_rule_hook(c)` (Phase 2b live rule re-fire, xdg only, mapped clients only)
+
+### CRITICAL: pre-map rule fires (the window-placement bug class)
+Apps like kitty set title/app_id BEFORE mapping. Without the mapped guard on
+the updatetitle/updateappid re-fires, on_rule fired for unmapped clients whose
+placement state gets wiped by the commit→map sequence (`commitnotify` resets
+`c->mon = NULL` at initial_commit, deliberately, so mapnotify reapplies rules).
+Any overrides applied pre-map are lost, and stateful Lua matchers (session
+restore) consume their match entry for nothing — the real map-time fire then
+returns nil and the client falls through to `setmon(c, selmon, 0)` →
+`client_reset_mon_tags` puts it on selmon's currently-viewed tag. Symptom:
+"all windows pile on the active workspace of the selected monitor."
+Lua-side detection of a pre-map fire: `client.stack_index < 0` (the client
+isn't in the `clients` list until mapnotify inserts it).
   - config reload → `lua_fire_config_reload_hook()` (Tier 1)
 - Handle table: fixed 512-slot array mapping uint64 → Client*. Invalidated in destroynotify.
 - Timer system: LUA_TIMER_MAX (16) slots, wl_event_loop-based. IDs are 1-based.
@@ -39,6 +59,66 @@ The build system only compiles `src/mango.c` (plus `common/util.c` and
 - All Lua calls use `lua_pcall` — errors go to stderr, never crash compositor.
 - User script: `~/.config/mango/lua/init.lua`
 - Build: `luajit` preferred, falls back to `lua-5.4`. Enabled with `-DLUA_PLUGIN`.
+
+## UI Client (ui_client.h, Phase 4a+4b)
+- Talks to the `mango-ui` companion daemon over a unix socket at
+  `$XDG_RUNTIME_DIR/mango-ui.sock` using NDJSON.
+- Connect + handshake (`hello`) on `ui_client_init()` (called from
+  `lua_plugin_init`). Daemon replies with version + supported list and emits
+  a `ready` event that flips `ui_hello_done`.
+- Auto-reconnects every 2s via `wl_event_loop_add_timer` while disconnected.
+- In-flight requests correlate by monotonic `id` (starts at 1; id=0 reserved
+  for hello) against a fixed 32-slot `ui_pending[]` table. Each pending entry
+  carries a `UiMode` (blocking / async-callback / fire-and-forget) and an
+  optional absolute `deadline_ms`. A 1s sweeper timer expires overdue
+  entries with error code 4 "timeout".
+- On response arrival the dispatcher parses the arbitrary JSON `result` with
+  the new `JsonValue` tree in `json_mini.{h,c}` and pushes it onto the
+  coroutine's stack as a Lua value (object→table, array→sequence, strings,
+  numbers, bools, null→nil). Blocking mode resumes the coroutine via
+  `lua_resume` (using a version-guarded wrapper `ui_resume`). Async-callback
+  mode invokes `on_select`/`on_cancel` inside a saved Lua table. Fire-
+  and-forget drops the response silently.
+- On disconnect every pending coroutine is resumed with
+  `nil, "ui disconnected"` so Lua doesn't deadlock.
+- Write path is direct (heap-allocated up to 64 KiB per request — large
+  enough for realistic menu/form payloads).
+  TODO(4c): EAGAIN-aware outgoing queue with POLLOUT wait for extreme cases.
+- JSON: extended `common/json_mini.{h,c}` — keeps the fixed-shape 4a frame
+  recognizer and adds an arena-allocated `JsonValue` tree parser plus a
+  Lua-table → JSON encoder (cycle-safe, depth 32). Cleaner than vendoring
+  cJSON at this stage.
+
+### `mango.ui.*` Lua surface
+- `mango.ui.is_ready()` — non-blocking bool. True iff connected AND the
+  daemon emitted the `ready` event.
+- `mango.ui.ping()` — coroutine-only. Returns `true` on pong or
+  `nil, err[, code]`.
+- `mango.ui.menu{ items={{id,label[,icon]},...}, title?, filter?, cancellable?,
+  monitor?, timeout_ms? }` — coroutine-only. Yields until user confirms
+  (returns `{selected_id=..}` table) or cancels (returns `nil, msg, code`).
+- `mango.ui.form{ fields={{name,label,kind[,choices][,default][,required]},...},
+  title?, submit_label?, monitor?, timeout_ms? }` — coroutine-only. Yields
+  until submit (returns `{values={name=val,...}}`) or cancel (`nil, msg, code`).
+- `mango.ui.menu_async{ items=..., on_select=fn(result), on_cancel=fn(msg,code),
+  ... }` — returns immediately; callbacks fire asynchronously.
+- `mango.ui.form_async{ ... }` — same pattern.
+- `mango.ui.toast{ text, level?, ttl_ms?, monitor?, position? }` — fire-and-
+  forget. Returns `true` immediately; the `{"shown":true}` ack is dropped.
+- `mango.ui.hud_show{ id, text, monitor?, position? }` — fire-and-forget.
+  Same `id` updates in place; different ids coexist as separate surfaces.
+- `mango.ui.hud_hide{ id }` — fire-and-forget.
+
+### Patterns
+- **Blocking on coroutine** (menu/form/ping) — yields the caller; requires
+  `lua_isyieldable`. Returns result table on success, `nil, msg, code` on
+  error. Default timeout 30s for interactive widgets, 5s for ping.
+- **Fire-and-forget** (toast/hud_show/hud_hide) — returns `true` immediately;
+  the daemon's ack response is silently consumed. Fast for keybind feedback.
+- **Async-callback** (`*_async` variants) — non-blocking; supply `on_select`
+  / `on_cancel` in the params table. Runs the callback in the main Lua
+  thread under `lua_pcall`, so errors print to stderr without killing the
+  compositor.
 
 ## Tier 2/3 Lua API (added in lua_plugin.h)
 - `mango.timer(secs, fn [, repeat])` — schedule a callback; returns timer_id
@@ -49,6 +129,10 @@ The build system only compiles `src/mango.c` (plus `common/util.c` and
 - `mango.set_opacity(handle, fo, uo)` — per-window opacity override (pass -1 to skip)
 - `mango.setenv(key, value)` — setenv(3), affects spawned children
 - `mango.get_clients_by_appid(app_id)` — array of all clients matching app_id
+
+## Key Client Fields (Lua-plugin-relevant)
+- `set_title`, `set_app_id` (xdg only) — wl_listeners fed into updatetitle/updateappid
+- `rule_target_monitor` — char* set by on_rule's `monitor` field; read by fullscreennotify() to relocate before setfullscreen(). Freed in destroynotify.
 
 ## Key Globals
 - `clients` — `wl_list` tiling order

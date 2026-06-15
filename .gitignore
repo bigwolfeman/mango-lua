@@ -8,3 +8,14 @@ util.o
 *-protocol.h
 *-protocol.c
 *-protocol.o
+
+# Meson build directories
+/build
+/build-lua
+/build-asan
+
+# Rust build artifacts
+ui/target/
+
+# AI working notes (not part of the project)
+Ai-notes/

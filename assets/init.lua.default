@@ -1,0 +1,61 @@
+-- Default mango-lua init.lua
+--
+-- Auto-loads plugins from ~/.config/mango/lua/plugins/
+--   plugins/foo.lua           -> require "plugins.foo"
+--   plugins/foo/init.lua      -> require "plugins.foo"
+--
+-- Each plugin module can return a table. If it has a setup() function, it
+-- is called on load. If it has a teardown() function, it is called from an
+-- on_before_reload handler so the plugin can release external resources
+-- (spawned processes, sockets, temp files) before the Lua state is torn
+-- down on config reload.
+--
+-- Copy this file to ~/.config/mango/lua/init.lua to customize, or just drop
+-- plugin folders into ~/.config/mango/lua/plugins/ and let this default
+-- loader do its thing.
+
+local home = os.getenv("HOME") or ""
+local plugins_dir = home .. "/.config/mango/lua/plugins"
+local entries = mango.list_dir(plugins_dir) or {}
+
+local loaded = {}
+for _, name in ipairs(entries) do
+    local full = plugins_dir .. "/" .. name
+    local st = mango.stat(full)
+    local modname
+    if st and st.is_dir then
+        modname = "plugins." .. name
+    elseif st and st.is_file and name:match("%.lua$") then
+        modname = "plugins." .. name:sub(1, -5)
+    end
+    if modname then
+        local ok, mod_or_err = pcall(require, modname)
+        if ok then
+            loaded[name] = mod_or_err
+            if type(mod_or_err) == "table" and type(mod_or_err.setup) == "function" then
+                local ok2, err = pcall(mod_or_err.setup)
+                if not ok2 then
+                    mango.log("plugin " .. name .. " setup failed: " .. tostring(err))
+                end
+            end
+        else
+            mango.log("plugin " .. name .. " failed: " .. tostring(mod_or_err))
+        end
+    end
+end
+
+-- Teardown on before-reload so plugins can clean up external resources
+mango.on("on_before_reload", function()
+    for name, mod in pairs(loaded) do
+        if type(mod) == "table" and type(mod.teardown) == "function" then
+            local ok, err = pcall(mod.teardown)
+            if not ok then
+                mango.log("plugin " .. name .. " teardown failed: " .. tostring(err))
+            end
+        end
+    end
+end)
+
+-- Expose the loaded plugin table for introspection
+-- (e.g. `mmsg -s -d lua,_plugin_list`).
+_G.plugins = loaded

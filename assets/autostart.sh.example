@@ -1,0 +1,14 @@
+#!/bin/sh
+# Example ~/.config/mango/autostart.sh.
+# Copy to ~/.config/mango/autostart.sh and mark executable.
+
+# Start the mango-ui daemon if installed. It provides menu/toast/hud/form
+# widgets to Lua plugins via mango.ui.*. Safe to omit — mango.ui.* will
+# gracefully return "ui not available" if the daemon isn't running.
+if command -v mango-ui >/dev/null; then
+    mango-ui &
+fi
+
+# Other user autostart entries go below.
+# waybar &
+# nm-applet --indicator &

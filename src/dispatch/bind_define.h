@@ -902,6 +902,57 @@ int32_t spawn(const Arg *arg) {
 	return 0;
 }
 
+/* spawn_with_pid — variant of spawn() that captures the child pid in the
+ * parent and returns it. Used by mango.spawn_pid() from the Lua layer for
+ * PID-based window targeting (e.g. Steam/Proton games whose appid is set
+ * after map). The fork/exec body mirrors spawn() exactly — any change to
+ * the child-side semantics there must be reflected here.
+ *
+ * Returns the child pid on success, -1 on fork failure or NULL cmd. */
+pid_t spawn_with_pid(const char *cmd) {
+	if (!cmd)
+		return -1;
+
+	/* Parent-side: strtok mutates its argument. Callers pass Lua strings
+	 * (immutable), so they must strdup first — same constraint as spawn(). */
+	pid_t pid = fork();
+	if (pid < 0)
+		return -1;
+
+	if (pid == 0) {
+		// child — same shape as spawn()
+		signal(SIGSEGV, SIG_IGN);
+		signal(SIGABRT, SIG_IGN);
+		signal(SIGILL, SIG_IGN);
+
+		dup2(STDERR_FILENO, STDOUT_FILENO);
+		setsid();
+
+		char *argv[64];
+		int32_t argc = 0;
+		char *token = strtok((char *)cmd, " ");
+		while (token != NULL && argc < 63) {
+			wordexp_t p;
+			if (wordexp(token, &p, 0) == 0) {
+				argv[argc++] = p.we_wordv[0];
+			} else {
+				argv[argc++] = token;
+			}
+			token = strtok(NULL, " ");
+		}
+		argv[argc] = NULL;
+
+		execvp(argv[0], argv);
+
+		wlr_log(WLR_DEBUG, "mango: execvp '%s' failed: %s\n", argv[0],
+				strerror(errno));
+		_exit(EXIT_FAILURE);
+	}
+
+	/* parent */
+	return pid;
+}
+
 int32_t spawn_on_empty(const Arg *arg) {
 	bool is_empty = true;
 	Client *c = NULL;

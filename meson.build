@@ -92,6 +92,7 @@ c_args = [
   '-D_POSIX_C_SOURCE=200809L',
   '-DVERSION="@0@"'.format(version_with_hash),
   '-DSYSCONFDIR="@0@"'.format('/etc'),
+  '-DMANGODATADIR="@0@"'.format(join_paths(prefix, 'share/mango')),
 ]
 
 # 仅在 debug 选项启用时添加调试参数
@@ -136,6 +137,7 @@ endif
 executable('mango',
   'src/mango.c',
   'src/common/util.c',
+  'src/common/json_mini.c',
   'src/ext-protocol/wlr_ext_workspace_v1.c',
   wayland_sources,
   dependencies : mango_deps,
@@ -179,3 +181,8 @@ portal_install_dir = join_paths(prefix, 'share/xdg-desktop-portal')
 install_data('assets/mango.desktop', install_dir : desktop_install_dir)
 install_data('assets/mango-portals.conf', install_dir : portal_install_dir)
 install_data('assets/config.conf', install_dir : join_paths(sysconfdir, 'mango'))
+install_data('assets/init.lua.default', install_dir : join_paths(prefix, 'share/mango/lua'))
+install_data('assets/util/spawn_target.lua', install_dir : join_paths(prefix, 'share/mango/lua/util'))
+install_data('assets/util/rules.lua', install_dir : join_paths(prefix, 'share/mango/lua/util'))
+install_data('assets/plugins/per_tag_mode.lua', install_dir : join_paths(prefix, 'share/mango/lua/plugins'))
+install_data('assets/autostart.sh.example', install_dir : join_paths(prefix, 'share/mango/examples'))

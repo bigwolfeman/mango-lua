@@ -1,324 +1,208 @@
-# Mango Wayland Compositor
-<div>
-  <img src="https://github.com/mangowm/mango/blob/main/assets/mango-transparency-256.png" alt="MangoWM Logo" width="120"/>
-</div>
+# mango-lua
 
-This project's development is based on [dwl](https://codeberg.org/dwl/dwl/).
+**mango-lua** is a fork of [MangoWC](https://github.com/mangowm/mango) — a wlroots/scenefx-based Wayland compositor descended from dwl — that adds a **Lua plugin system** for scripting compositor behavior at runtime.
 
+It installs alongside the original `mango` as a separate Wayland session (`mango-lua.desktop`) and reads the same `~/.config/mango/config.conf`. Both can coexist without conflict.
 
-1. **Lightweight & Fast Build**
+---
 
-   - _Mango_ is as lightweight as _dwl_, and can be built completely within a few seconds. Despite this, _Mango_ does not compromise on functionality.
+## What's new vs upstream
 
-2. **Feature Highlights**
-   - In addition to basic WM functionality, Mango provides:
-     - Excellent xwayland support.
-     - Base tags not workspaces (supports separate window layouts for each tag)
-     - Smooth and customizable complete animations (window open/move/close, tag enter/leave,layer open/close/move)
-     - Excellent input method support (text input v2/v3)
-     - Flexible window layouts with easy switching (scroller, master-stack, monocle,center-master, etc.)
-     - Rich window states (swallow, minimize, maximize, unglobal, global, fakefullscreen, overlay, etc.)
-     - Simple yet powerful external configuration(support shortcuts hot-reload)
-     - Sway-like scratchpad and named scratchpad
-     - Ipc support(get/send message from/to compositor by external program)
-     - Hycov-like overview
-     - Window effects from scenefx (blur, shadow, corner radius, opacity)
-     - Zero flickering - every frame is perfect.
+### Lua plugin system
+- User script loaded from `~/.config/mango/lua/init.lua` (hot-reloadable via `mmsg -s -d reload_config`)
+- **Hook API** — react to window map/unmap/focus/destroy, config reload, status updates, keybindings
+- **Rule API** (`on_rule`) — dynamic window placement: override monitor, tags, floating state, geometry per client based on arbitrary Lua logic
+- **IPC bridge** — call any Lua global from a shell: `mmsg -s -d lua,<fn>[,arg1,arg2,...]`
+- **Timer system** — `mango.timer(secs, fn [, repeat])` backed by the compositor's event loop
+- **Session save/restore** — F2 saves, F3 restores; windows go to the correct monitor and tag
+- **Plugin loader** — drop `.lua` files into `~/.config/mango/lua/plugins/` for auto-loading with lifecycle hooks (`setup` / `teardown`)
 
-https://github.com/user-attachments/assets/bb83004a-0563-4b48-ad89-6461a9b78b1f
+### mango-ui companion daemon
+A Rust daemon (`mango-ui`) provides native Wayland UI widgets callable from Lua:
+- `mango.ui.menu{...}` — interactive picker, blocks the Lua coroutine until the user selects
+- `mango.ui.form{...}` — multi-field dialog
+- `mango.ui.toast{...}` — fire-and-forget notification overlay
+- `mango.ui.hud_show{...}` / `mango.ui.hud_hide{...}` — persistent HUD overlays keyed by id
 
-# Mango's Vision
+All `mango.ui.*` calls degrade gracefully when the daemon isn't running.
 
-**Mango's primary goal is stability**: After months of testing and development—and aside from a few lingering GPU compatibility issues—it should now be stable enough. I don't plan on making many breaking changes.
+### Bundled plugins (`assets/plugins/`)
+- **`per_tag_mode`** — switch monitor resolution/refresh rate per tag (e.g. 1080p144 on a gaming tag, 4K60 on a desktop tag)
 
-**Mango's preference is practicality**: I tend to add features that genuinely help with daily workflows—things that make our work more convenient.
+---
 
-**Mango won't cater to every user preference**: For niche feature requests, I'll take a wait-and-see approach. I'll only consider adding them if they get a significant number of upvotes.
+## Build
 
-# Our discord
-[mangowm](https://discord.gg/CPjbDxesh5)
-
-# Supported layouts
-- tile
-- scroller
-- monocle
-- grid
-- deck
-- center_tile
-- vertical_tile
-- vertical_grid
-- vertical_scroller
-- tgmix
-
-# Installation
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/mangowm.svg)](https://repology.org/project/mangowm/versions)
-
-## Dependencies
-
-- wayland
-- wayland-protocols
-- libinput
-- libdrm
-- libxkbcommon
-- pixman
-- libdisplay-info
-- libliftoff
-- hwdata
-- seatd
-- pcre2
-- xorg-xwayland
-- libxcb
-
-## Arch Linux
-The package is in the Arch User Repository and is available for manual download [here](https://aur.archlinux.org/packages/mangowm-git) or through a AUR helper like yay:
-```bash
-yay -S mangowm-git
-
-```
-
-## Gentoo Linux
-The package is in the community-maintained repository called GURU.
-First, add GURU repository:
+Same dependencies as upstream MangoWC, plus **LuaJIT** (preferred) or **Lua 5.4**:
 
 ```bash
-emerge --ask --verbose eselect-repository
-eselect repository enable guru
-emerge --sync guru
+# Arch / CachyOS
+yay -S luajit
+
+# Build
+meson setup build
+ninja -C build
+
+# Install as a parallel Wayland session (does NOT replace /usr/bin/mango)
+sudo ./install-lua-session.sh
+# → /usr/local/bin/mango-lua
+# → /usr/share/wayland-sessions/mango-lua.desktop
 ```
 
-Then, add `gui-libs/scenefx` and `gui-wm/mangowm` to the `package.accept_keywords`.
+The Lua plugin system is auto-detected at build time (`-DLUA_PLUGIN` is added automatically when LuaJIT or Lua 5.4 is found). If neither is present the build falls back to unmodified upstream behavior.
 
-Finally, install the package:
+To build the `mango-ui` companion daemon (optional):
 
 ```bash
-emerge --ask --verbose gui-wm/mangowm
+cd ui && cargo build --release
+sudo install -Dm755 target/release/mango-ui /usr/local/bin/mango-ui
 ```
 
-## Fedora Linux
-The package is in the third-party Terra repository.
-First, add the [Terra Repository](https://terra.fyralabs.com/).
+---
 
-Then, install the package:
+## Quick start
 
 ```bash
-dnf install mangowm
+# Copy the default init.lua (plugin auto-loader)
+mkdir -p ~/.config/mango/lua/plugins
+cp assets/init.lua.default ~/.config/mango/lua/init.lua
+
+# Set up autostart (starts mango-ui if installed; add your own entries below)
+cp assets/autostart.sh.example ~/.config/mango/autostart.sh
+chmod +x ~/.config/mango/autostart.sh
 ```
 
-## Guix System
-The package definition is described in the source repository.
-First, add `mangowm` channel to `channels.scm` file:
+Log in via the **mango-lua** session in your display manager.
 
-```scheme
-;; In $HOME/.config/guix/channels.scm
-(cons (channel
-        (name 'mangowm)
-        (url "https://github.com/mangowm/mango.git")
-        (branch "main"))
-      ... ;; Your other channels
-      %default-channels)
+---
+
+## Lua API
+
+### Hooks
+
+```lua
+mango.on("on_rule",           function(c) ... end)  -- dynamic window rules (return overrides table or nil)
+mango.on("on_client_map",     function(c) ... end)  -- window appears on screen
+mango.on("on_client_unmap",   function(c) ... end)  -- window hidden
+mango.on("on_client_destroy", function(appid, title, pid) ... end)
+mango.on("on_focus_change",   function(c, prev) ... end)
+mango.on("on_config_reload",  function() ... end)
+mango.on("on_before_reload",  function() ... end)   -- teardown before Lua state is rebuilt
+mango.on("on_status_update",  function() ... end)
 ```
 
-Then, run `guix pull` and after update you can either run
-`guix install mangowm` or add it to your configuration via:
+### Window rule hook
 
-```scheme
-(use-modules (mangowm)) ;; Add mangowm module
+Return a table from `on_rule` to override placement; return `nil` to fall through to the next rule:
 
-;; Add mangowm to packages list
-(packages (cons*
-            mangowm-git
-            ... ;; Other packages you specified
-            %base-packages))
+```lua
+mango.on("on_rule", function(c)
+    if c.app_id == "kitty" then
+        return {
+            tags    = 2,            -- tag bitmask (bit 1 = tag 1, bit 2 = tag 2, ...)
+            monitor = "DP-1",       -- monitor name as reported by mango
+            is_floating = false,
+        }
+    end
+    if c.app_id == "org.kde.dolphin" then
+        return { tags = 4, monitor = "DP-2", is_floating = true,
+                 float_x = 100, float_y = 100, float_w = 1200, float_h = 800 }
+    end
+end)
 ```
 
-And then rebuild your system.
+### Client fields available in hooks
 
-## Other
+| Field | Type | Description |
+|---|---|---|
+| `c.handle` | int | Stable client handle (pass to API calls) |
+| `c.app_id` | string | XDG app_id or X11 class |
+| `c.title` | string | Window title |
+| `c.pid` | int | Process ID |
+| `c.monitor` | string | Current monitor name |
+| `c.tags` | int | Current tag bitmask |
+| `c.is_floating` | bool | Floating state |
+| `c.stack_index` | int | Stacking position (< 0 means not yet mapped) |
+
+### Runtime API
+
+```lua
+-- Window management
+mango.move_to_monitor(handle, "DP-2")
+mango.set_tags(handle, bitmask)
+mango.focus(handle)
+mango.set_opacity(handle, focused_opacity, unfocused_opacity)  -- -1 to skip either
+
+-- Process / spawn
+mango.spawn(cmd)                        -- fork+exec, no return value
+mango.spawn_pid(cmd)                    -- fork+exec, returns child PID
+mango.proc_ancestors(pid)               -- walks /proc PPid chain, returns list of PIDs
+
+-- Client queries
+mango.get_clients_by_appid("kitty")    -- array of client tables
+mango.get_client_by_pid(pid)           -- single client table or nil
+
+-- Config
+mango.get_config("border_width")
+mango.set_config("border_width", "2")  -- hot-applies the config change
+
+-- Timers
+local id = mango.timer(secs, fn)        -- one-shot
+local id = mango.timer(secs, fn, true)  -- repeating
+mango.timer_cancel(id)
+
+-- Output / monitor
+mango.get_output_modes("DP-1")          -- list of {w,h,refresh_mhz} tables
+mango.set_output_mode("DP-1", {w=1920, h=1080, refresh_mhz=144000})
+
+-- Filesystem helpers
+mango.list_dir(path)                    -- array of entry names
+mango.stat(path)                        -- {is_file, is_dir, size} or nil
+
+-- Misc
+mango.log("message")                    -- prints to compositor log (stderr)
+mango.setenv("VAR", "value")            -- sets env for future spawned children
+mango.view_tag(monitor_name, bitmask)   -- switch a monitor to view a tag
+```
+
+### IPC from shell
 
 ```bash
-git clone -b 0.19.3 https://gitlab.freedesktop.org/wlroots/wlroots.git
-cd wlroots
-meson build -Dprefix=/usr
-sudo ninja -C build install
+# Invoke a Lua global (args are passed as strings)
+build/mmsg -s -d lua,<function_name>[,arg1,arg2,...]
 
-git clone -b 0.4.1 https://github.com/wlrfx/scenefx.git
-cd scenefx
-meson build -Dprefix=/usr
-sudo ninja -C build install
-
-git clone https://github.com/mangowm/mango.git
-cd mangowm
-meson build -Dprefix=/usr
-sudo ninja -C build install
+# Hot-reload init.lua (runs on_before_reload then re-sources the file)
+build/mmsg -s -d reload_config
 ```
 
-## Suggested Tools
+> **Use the fork's `build/mmsg`**, not `/usr/bin/mmsg`. The system binary is upstream mangowm and speaks an incompatible IPC protocol.
 
-### Hybrid component
-- [dms-shell](https://github.com/AvengeMedia/DankMaterialShell)
+---
 
-### Independent component
-- Application launcher (rofi, bemenu, wmenu, fuzzel)
-- Terminal emulator (foot, wezterm, alacritty, kitty, ghostty)
-- Status bar (waybar, eww, quickshell, ags), waybar is preferred
-- Wallpaper setup (swww, swaybg)
-- Notification daemon (swaync, dunst,mako)
-- Desktop portal (xdg-desktop-portal, xdg-desktop-portal-wlr, xdg-desktop-portal-gtk)
-- Clipboard (wl-clipboard, wl-clip-persist, cliphist)
-- Gamma control/night light (wlsunset, gammastep)
-- Miscellaneous (xfce-polkit, wlogout)
+## Session save / restore
 
-## Some Common Default Keybindings
+Built-in session persistence, wired to F2 (save) and F3 (restore) by default:
 
-- alt+return: open foot terminal
-- alt+space: open rofi launcher
-- alt+q: kill client
-- alt+left/right/up/down: focus direction
-- super+m: quit mango
+- **F2** — saves current window layout to `~/.config/mango/session.json`
+- **F3** — spawns windows from the session file and places them on the correct monitor + tag
+- Rotating backups (`session-bak-<timestamp>.json`, up to 8 kept, max 1 per 30 min) guard against accidental overwrites
+- Autosave fires every 5 minutes but is **disarmed** until the first manual F2 save, preventing a bad restore from overwriting a good session
+- Outcome verification: after each window maps, the restore system compares actual placement against the stored entry and force-corrects any mismatch
 
-## My Dotfiles
+---
 
-### Daily
-- Dependencies
+## Architecture notes for contributors
 
-```bash
-yay -S rofi foot xdg-desktop-portal-wlr swaybg waybar wl-clip-persist cliphist wl-clipboard wlsunset xfce-polkit swaync pamixer wlr-dpms sway-audio-idle-inhibit-git swayidle dimland-git brightnessctl swayosd wlr-randr grim slurp satty swaylock-effects-git wlogout sox
-```
+See [`src/CLAUDE.md`](src/CLAUDE.md) and [`CLAUDE.md`](CLAUDE.md) for the architectural constraints that keep this composable with upstream:
 
-### Dms
-- Dependencies
-```bash
-yay -S foot xdg-desktop-portal-wlr swaybg wl-clip-persist cliphist wl-clipboard sway-audio-idle-inhibit-git brightnessctl grim slurp satty matugen-bin dms-shell-git
+- **Single translation unit** — all `src/*.h` are `#include`d into `src/mango.c`. Never add `.c` files under `src/`.
+- **Lua changes gated by `#ifdef LUA_PLUGIN`** — upstream builds are unaffected when Lua isn't found.
+- **Binary identity** — installs as `mango-lua`, not `mango`; no upstream files are clobbered.
 
-```
-- use my dms config
+---
 
-```bash
-git clone -b dms https://github.com/DreamMaoMao/mango-config.git ~/.config/mango
-```
-- use my daily config
+## Upstream
 
-```bash
-git clone https://github.com/DreamMaoMao/mango-config.git ~/.config/mango
-```
+This fork tracks **MangoWC** by [DreamMaoMao](https://github.com/mangowm/mango). All compositor-level behavior, the config format, keybinding system, layout algorithms, and scenefx integration come from upstream. For the full feature list, config reference, and keybinding defaults see the [upstream README](https://github.com/mangowm/mango) and [docs](https://mangowm.github.io/).
 
-
-## Config Documentation
-
-Refer to the repo wiki [wiki](https://github.com/mangowm/mango/wiki/)
-
-or the website docs [docs](https://mangowm.github.io/)
-
-# NixOS + Home-manager
-
-The repo contains a flake that provides a NixOS module and a home-manager module for mango.
-Use the NixOS module to install mango with other necessary components of a working Wayland environment.
-Use the home-manager module to declare configuration and autostart for mango.
-
-Here's an example of using the modules in a flake:
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    home-manager = {
-      url = "github:nix-community/home-manager";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    flake-parts.url = "github:hercules-ci/flake-parts";
-    mango = {
-      url = "github:mangowm/mango";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-  };
-  outputs =
-    inputs@{ self, flake-parts, ... }:
-    flake-parts.lib.mkFlake { inherit inputs; } {
-      debug = true;
-      systems = [ "x86_64-linux" ];
-      flake = {
-        nixosConfigurations = {
-          hostname = inputs.nixpkgs.lib.nixosSystem {
-            system = "x86_64-linux";
-            modules = [
-              inputs.home-manager.nixosModules.home-manager
-
-              # Add mango nixos module
-              inputs.mango.nixosModules.mango
-              {
-                programs.mango.enable = true;
-              }
-              {
-                home-manager = {
-                  useGlobalPkgs = true;
-                  useUserPackages = true;
-                  backupFileExtension = "backup";
-                  users."username".imports =
-                    [
-                      (
-                        { ... }:
-                        {
-                          wayland.windowManager.mango = {
-                            enable = true;
-                            settings = ''
-                              # see config.conf
-                            '';
-                            autostart_sh = ''
-                              # see autostart.sh
-                              # Note: here no need to add shebang
-                            '';
-                          };
-                        }
-                      )
-                    ]
-                    ++ [
-                      # Add mango hm module
-                      inputs.mango.hmModules.mango
-                    ];
-                };
-              }
-            ];
-          };
-        };
-      };
-    };
-}
-```
-
-# Packaging mango
-
-To package mango for other distributions, you can check the reference setup for:
-
-- [nix](https://github.com/mangowm/mango/blob/main/nix/default.nix)
-- [arch](https://aur.archlinux.org/cgit/aur.git/tree/PKGBUILD?h=mangowm-git).
-- [gentoo](https://data.gpo.zugaina.org/guru/gui-wm/mangowm)
-
-You might need to package `scenefx` for your distribution, check availability [here](https://github.com/wlrfx/scenefx.git).
-
-If you encounter build errors when packaging `mango`, feel free to create an issue and ask a question, but
-Read The Friendly Manual on packaging software in your distribution first.
-
-# Thanks to These Reference Repositories
-
-- https://gitlab.freedesktop.org/wlroots/wlroots - Implementation of Wayland protocol
-
-- https://github.com/dqrk0jeste/owl - Basal window animation
-
-- https://codeberg.org/dwl/dwl - Basal dwl feature
-
-- https://github.com/swaywm/sway - Sample of Wayland protocol
-
-- https://github.com/wlrfx/scenefx - Make it simple to add window effect.
-
-
-# Sponsor
-At present, I can only accept sponsorship through an encrypted connection.
-If you find this project helpful to you, you can offer sponsorship in the following ways.
-
-<img width="650" height="870" alt="image" src="https://github.com/user-attachments/assets/8c860317-90d2-4071-971d-f1a92b674469" />
-
-
-Thanks to the following friends for their sponsorship of this project
-
-[@tonybanters](https://github.com/tonybanters)
+License: MIT (see [LICENSE](LICENSE))

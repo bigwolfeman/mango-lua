@@ -16,6 +16,17 @@ fi
 install -Dm755 "$BUILD_DIR/mango" /usr/local/bin/mango-lua
 echo "Installed /usr/local/bin/mango-lua"
 
+# Build + install the mango-ui companion daemon (Phase 4a: stub, hello+ping).
+# Gracefully skip if cargo is unavailable — the compositor still runs,
+# mango.ui.* calls will just return "ui not available".
+if command -v cargo >/dev/null 2>&1; then
+    (cd "$SCRIPT_DIR/ui" && cargo build --release --bin mango-ui) && \
+        install -Dm755 "$SCRIPT_DIR/ui/target/release/mango-ui" /usr/local/bin/mango-ui
+    echo "Installed /usr/local/bin/mango-ui"
+else
+    echo "cargo not found; skipping mango-ui build (mango.ui.* will be disabled)"
+fi
+
 # Create session file
 cat > /usr/share/wayland-sessions/mango-lua.desktop << 'EOF'
 [Desktop Entry]

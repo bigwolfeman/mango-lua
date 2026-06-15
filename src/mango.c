@@ -335,6 +335,7 @@ struct Client {
 	struct wl_listener unmap;
 	struct wl_listener destroy;
 	struct wl_listener set_title;
+	struct wl_listener set_app_id; /* xdg only — Xwayland has no such event */
 	struct wl_listener fullscreen;
 #ifdef XWAYLAND
 	struct wl_listener activate;
@@ -412,6 +413,9 @@ struct Client {
 	float focused_opacity;
 	float unfocused_opacity;
 	char oldmonname[128];
+	/* Monitor name requested by a Lua rule via on_rule return table.
+	 * Used by fullscreennotify() to relocate before setfullscreen(). */
+	char *rule_target_monitor;
 	int32_t noblur;
 	double master_mfact_per, master_inner_per, stack_inner_per;
 	double old_master_mfact_per, old_master_inner_per, old_stack_inner_per;
@@ -691,6 +695,7 @@ static void unmaplayersurfacenotify(struct wl_listener *listener, void *data);
 static void unmapnotify(struct wl_listener *listener, void *data);
 static void updatemons(struct wl_listener *listener, void *data);
 static void updatetitle(struct wl_listener *listener, void *data);
+static void updateappid(struct wl_listener *listener, void *data);
 static void urgent(struct wl_listener *listener, void *data);
 static void view(const Arg *arg, bool want_animation);
 
@@ -1027,6 +1032,9 @@ static lua_State *L;
 #include "layout/vertical.h"
 #ifdef LUA_PLUGIN
 #include "lua_plugin.h"
+/* ui_client.h depends on Lua state `L` and the forward-decl'd
+ * ui_register_lua_api() emitted by lua_plugin.h; include it AFTER. */
+#include "ui_client.h"
 #endif
 
 void client_change_mon(Client *c, Monitor *m) {
@@ -1583,6 +1591,14 @@ void applyrules(Client *c) {
 	int32_t fullscreen_state_backup =
 		c->isfullscreen || client_wants_fullscreen(c);
 
+#ifdef LUA_PLUGIN
+	lua_fire_rule_hook(c);
+	if (c->rule_target_monitor && c->mon) {
+		mon = c->mon;
+		newtags = c->tags;
+	}
+#endif
+
 	setmon(c, mon, newtags,
 		   !c->isopensilent &&
 			   !(client_is_x11_popup(c) && client_should_ignore_focus(c)) &&
@@ -1636,10 +1652,6 @@ void applyrules(Client *c) {
 		wlr_scene_node_reparent(&c->scene->node, layers[LyrOverlay]);
 		wlr_scene_node_raise_to_top(&c->scene->node);
 	}
-
-#ifdef LUA_PLUGIN
-	lua_fire_rule_hook(c);
-#endif
 }
 
 void arrangelayer(Monitor *m, struct wl_list *list, struct wlr_box *usable_area,
@@ -3189,6 +3201,7 @@ createnotify(struct wl_listener *listener, void *data) {
 	LISTEN(&toplevel->events.request_maximize, &c->maximize, maximizenotify);
 	LISTEN(&toplevel->events.request_minimize, &c->minimize, minimizenotify);
 	LISTEN(&toplevel->events.set_title, &c->set_title, updatetitle);
+	LISTEN(&toplevel->events.set_app_id, &c->set_app_id, updateappid);
 }
 
 void destroyinputdevice(struct wl_listener *listener, void *data) {
@@ -3505,7 +3518,10 @@ destroynotify(struct wl_listener *listener, void *data) {
 		wl_list_remove(&c->commit.link);
 		wl_list_remove(&c->map.link);
 		wl_list_remove(&c->unmap.link);
+		/* set_app_id listener is only registered on the xdg path */
+		wl_list_remove(&c->set_app_id.link);
 	}
+	free(c->rule_target_monitor);
 	free(c);
 }
 
@@ -3685,6 +3701,25 @@ fullscreennotify(struct wl_listener *listener, void *data) {
 
 	if (!c || c->iskilling)
 		return;
+
+	/* A Lua rule may have requested this client live on a specific monitor.
+	 * Relocate BEFORE fullscreen math so the geometry targets the right output.
+	 * setmon() internally calls setfullscreen(c, c->isfullscreen) — that's a
+	 * no-op here because isfullscreen hasn't flipped yet; the real work
+	 * happens in the setfullscreen() call below. */
+	if (c->rule_target_monitor && c->mon) {
+		Monitor *target = NULL;
+		Monitor *iter;
+		wl_list_for_each(iter, &mons, link) {
+			if (iter->wlr_output && iter->wlr_output->name &&
+				strcmp(iter->wlr_output->name, c->rule_target_monitor) == 0) {
+				target = iter;
+				break;
+			}
+		}
+		if (target && target != c->mon)
+			setmon(c, target, c->tags, false);
+	}
 
 	setfullscreen(c, client_wants_fullscreen(c));
 }
@@ -6340,6 +6375,37 @@ void updatetitle(struct wl_listener *listener, void *data) {
 		wlr_foreign_toplevel_handle_v1_set_title(c->foreign_toplevel, title);
 	if (c == focustop(c->mon))
 		printstatus();
+#ifdef LUA_PLUGIN
+	/* Only re-fire rules for mapped clients. Pre-map title changes (kitty
+	 * sets its title before mapping) would otherwise fire on_rule while the
+	 * client has no monitor; any overrides applied then are wiped by the
+	 * commit/map sequence, and Lua-side matchers consume their match entry
+	 * for nothing. applyrules() has the same mapped guard. */
+	{
+		struct wlr_surface *s = client_surface(c);
+		if (s && s->mapped)
+			lua_fire_rule_hook(c);
+	}
+#endif
+}
+
+void updateappid(struct wl_listener *listener, void *data) {
+	Client *c = wl_container_of(listener, c, set_app_id);
+
+	if (!c || c->iskilling)
+		return;
+
+	const char *appid = client_get_appid(c);
+	if (appid && c->foreign_toplevel)
+		wlr_foreign_toplevel_handle_v1_set_app_id(c->foreign_toplevel, appid);
+#ifdef LUA_PLUGIN
+	/* Same pre-map guard as updatetitle — see comment there. */
+	{
+		struct wlr_surface *s = client_surface(c);
+		if (s && s->mapped)
+			lua_fire_rule_hook(c);
+	}
+#endif
 }
 
 void // 17 fix to 0.5
@@ -6374,6 +6440,10 @@ void view_in_mon(const Arg *arg, bool want_animation, Monitor *m,
 	if (arg->ui == 0) {
 		return;
 	}
+
+	/* Capture the tag bitmask before any state change so we can notify Lua
+	 * plugins via on_tag_view (fired below, after the change lands). */
+	uint32_t old_view_tags = m->tagset[m->seltags];
 
 	if (arg->ui == UINT32_MAX) {
 		m->pertag->prevtag = get_tags_first_tag_num(m->tagset[m->seltags]);
@@ -6415,6 +6485,16 @@ toggleseltags:
 		focusclient(focustop(m), 1);
 	arrange(m, want_animation, true);
 	printstatus();
+
+#ifdef LUA_PLUGIN
+	/* Notify Lua plugins of the new active tag bitmask. Fire only if it
+	 * actually changed, to avoid spurious notifications on no-op views. */
+	{
+		uint32_t new_view_tags = m->tagset[m->seltags];
+		if (new_view_tags != old_view_tags)
+			lua_fire_tag_view_hook(m, new_view_tags, old_view_tags);
+	}
+#endif
 }
 
 void view(const Arg *arg, bool want_animation) {
