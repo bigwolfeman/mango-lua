@@ -4,6 +4,11 @@
 
 It installs alongside the original `mango` as a separate Wayland session (`mango-lua.desktop`) and reads the same `~/.config/mango/config.conf`. Both can coexist without conflict.
 
+> ⚠️ **Provided as-is, and may not be up to date with the upstream.** This is a
+> personal fork tracking [MangoWC](https://github.com/mangowm/mango); it is not
+> an official MangoWC project and carries no guarantee of being synced with
+> upstream changes. Use at your own risk.
+
 ---
 
 ## What's new vs upstream
@@ -14,7 +19,7 @@ It installs alongside the original `mango` as a separate Wayland session (`mango
 - **Rule API** (`on_rule`) — dynamic window placement: override monitor, tags, floating state, geometry per client based on arbitrary Lua logic
 - **IPC bridge** — call any Lua global from a shell: `mmsg -s -d lua,<fn>[,arg1,arg2,...]`
 - **Timer system** — `mango.timer(secs, fn [, repeat])` backed by the compositor's event loop
-- **Session save/restore** — F2 saves, F3 restores; windows go to the correct monitor and tag
+- **Session save/restore** — `SUPER+F2` saves, `SUPER+F3` restores; windows go to the correct monitor and tag
 - **Plugin loader** — drop `.lua` files into `~/.config/mango/lua/plugins/` for auto-loading with lifecycle hooks (`setup` / `teardown`)
 
 ### mango-ui companion daemon
@@ -181,12 +186,12 @@ build/mmsg -s -d reload_config
 
 ## Session save / restore
 
-Built-in session persistence, wired to F2 (save) and F3 (restore) by default:
+Built-in session persistence, wired to `SUPER+F2` (save) and `SUPER+F3` (restore) by default:
 
-- **F2** — saves current window layout to `~/.config/mango/session.json`
-- **F3** — spawns windows from the session file and places them on the correct monitor + tag
+- **`SUPER+F2`** — saves current window layout to `~/.config/mango/session.json`
+- **`SUPER+F3`** — spawns windows from the session file and places them on the correct monitor + tag
 - Rotating backups (`session-bak-<timestamp>.json`, up to 8 kept, max 1 per 30 min) guard against accidental overwrites
-- Autosave fires every 5 minutes but is **disarmed** until the first manual F2 save, preventing a bad restore from overwriting a good session
+- Autosave fires every 5 minutes but is **disarmed** until the first manual `SUPER+F2` save, preventing a bad restore from overwriting a good session
 - Outcome verification: after each window maps, the restore system compares actual placement against the stored entry and force-corrects any mismatch
 
 ---
