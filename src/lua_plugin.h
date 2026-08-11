@@ -1605,19 +1605,77 @@ static int lua_load_init_script(void) {
     lua_setfield(L_new, -2, "path");
     lua_pop(L_new, 1);
 
+    /* Snapshot the current hook/keybind/timer registrations and reset the
+     * global tables to pristine, so the new init.lua registers into clean
+     * slots. mango.on()/bind()/timer() write into these SAME global arrays
+     * (with refs against L_new) — the old code ran
+     * lua_clear_all_registrations() AFTER the pcall below, which wiped the
+     * fresh registrations: every reload silently killed all hooks/keybinds/
+     * timers. On failure we restore the snapshot (old state keeps working);
+     * on success we tear the snapshot down against the OLD state before
+     * closing it (timer event sources must be removed explicitly — they
+     * live in the wl_event_loop, not the Lua state). */
+    int        saved_hook_refs[HOOK_COUNT];
+    LuaKeybind saved_keybinds[LUA_KEYBIND_MAX];
+    int        saved_keybind_count = lua_keybind_count;
+    LuaTimer   saved_timers[LUA_TIMER_MAX];
+    memcpy(saved_hook_refs, lua_hook_refs, sizeof(saved_hook_refs));
+    memcpy(saved_keybinds, lua_keybinds, sizeof(saved_keybinds));
+    memcpy(saved_timers, lua_timers, sizeof(saved_timers));
+    for (int i = 0; i < HOOK_COUNT; i++)
+        lua_hook_refs[i] = LUA_NOREF;
+    memset(lua_keybinds, 0, sizeof(lua_keybinds));
+    lua_keybind_count = 0;
+    memset(lua_timers, 0, sizeof(lua_timers));
+    for (int i = 0; i < LUA_TIMER_MAX; i++)
+        lua_timers[i].lua_ref = LUA_NOREF;
+
     /* Try loading init.lua in the new state */
     if (luaL_loadfile(L_new, init_path) != LUA_OK ||
         lua_pcall(L_new, 0, 0, 0) != LUA_OK) {
         const char *err = lua_tostring(L_new, -1);
         fprintf(stderr, "[lua] ERROR loading init.lua — keeping previous config:\n"
                         "[lua]   %s\n", err ? err : "(unknown error)");
+        /* Discard anything the partial init.lua registered (its refs are
+         * against L_new), remove timer sources it created, then restore
+         * the old registrations. */
+        for (int i = 0; i < HOOK_COUNT; i++)
+            if (lua_hook_refs[i] != LUA_NOREF)
+                luaL_unref(L_new, LUA_REGISTRYINDEX, lua_hook_refs[i]);
+        for (int i = 0; i < lua_keybind_count; i++)
+            if (lua_keybinds[i].lua_ref != LUA_NOREF)
+                luaL_unref(L_new, LUA_REGISTRYINDEX, lua_keybinds[i].lua_ref);
+        for (int i = 0; i < LUA_TIMER_MAX; i++) {
+            if (lua_timers[i].lua_ref != LUA_NOREF) {
+                if (lua_timers[i].source)
+                    wl_event_source_remove(lua_timers[i].source);
+                luaL_unref(L_new, LUA_REGISTRYINDEX, lua_timers[i].lua_ref);
+            }
+        }
         lua_close(L_new);
-        return 0; /* old L is still valid */
+        memcpy(lua_hook_refs, saved_hook_refs, sizeof(lua_hook_refs));
+        memcpy(lua_keybinds, saved_keybinds, sizeof(lua_keybinds));
+        lua_keybind_count = saved_keybind_count;
+        memcpy(lua_timers, saved_timers, sizeof(lua_timers));
+        return 0; /* old L is still valid, registrations intact */
     }
 
-    /* Success — swap states. Tear down old state, adopt new one. */
+    /* Success — tear down the OLD registrations against the old state,
+     * close it, and adopt the new one. */
     if (L) {
-        lua_clear_all_registrations();
+        for (int i = 0; i < HOOK_COUNT; i++)
+            if (saved_hook_refs[i] != LUA_NOREF)
+                luaL_unref(L, LUA_REGISTRYINDEX, saved_hook_refs[i]);
+        for (int i = 0; i < saved_keybind_count; i++)
+            if (saved_keybinds[i].lua_ref != LUA_NOREF)
+                luaL_unref(L, LUA_REGISTRYINDEX, saved_keybinds[i].lua_ref);
+        for (int i = 0; i < LUA_TIMER_MAX; i++) {
+            if (saved_timers[i].lua_ref != LUA_NOREF) {
+                if (saved_timers[i].source)
+                    wl_event_source_remove(saved_timers[i].source);
+                luaL_unref(L, LUA_REGISTRYINDEX, saved_timers[i].lua_ref);
+            }
+        }
         lua_close(L);
     }
     L = L_new;
