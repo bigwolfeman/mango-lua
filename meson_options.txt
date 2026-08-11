@@ -1,2 +1,4 @@
 option('xwayland', type : 'feature', value : 'enabled')
 option('asan', type : 'boolean', value : false)
+option('lua_plugin', type : 'feature', value : 'auto',
+       description : 'Lua plugin system (mango-lua fork): luajit preferred, lua-5.4 fallback')
