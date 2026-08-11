@@ -30,6 +30,10 @@ It installs alongside the original `mango` as a separate Wayland session (`mango
 > personal fork tracking [MangoWC](https://github.com/mangowm/mango); it is not
 > an official MangoWC project and carries no guarantee of being synced with
 > upstream changes. Use at your own risk.
+>
+> **Rebase status (Aug 2026):** the fork was rebuilt on upstream 0.15.6
+> (`c33047e`, socket-IPC era). The pre-rebase fork (0.12-era, dwl-ipc) is
+> preserved at tag `pre-upstream-rebase-lua`.
 
 ## What this fork adds
 
@@ -101,7 +105,8 @@ mango.on("on_client_destroy", function(appid, title, pid) ... end)
 mango.on("on_focus_change",   function(c, prev) ... end)
 mango.on("on_config_reload",  function() ... end)
 mango.on("on_before_reload",  function() ... end)   -- teardown before Lua state is rebuilt
-mango.on("on_status_update",  function() ... end)
+mango.on("on_status_change",  function() ... end)   -- compositor status pulse (layout/focus/tag changes)
+mango.on("on_tag_view",       function(mon, new_tags, old_tags) ... end)
 ```
 
 ### Window rule hook
@@ -129,13 +134,18 @@ end)
 | Field | Type | Description |
 |---|---|---|
 | `c.handle` | int | Stable client handle (pass to API calls) |
+| `c.id` | int | Compositor client id (read-only; correlates with `mmsg get client <id>`) |
 | `c.app_id` | string | XDG app_id or X11 class |
 | `c.title` | string | Window title |
 | `c.pid` | int | Process ID |
 | `c.monitor` | string | Current monitor name |
 | `c.tags` | int | Current tag bitmask |
 | `c.is_floating` | bool | Floating state |
+| `c.is_fullscreen` | bool | True fullscreen state |
+| `c.is_maximized` | bool | Maximized state (separate from fullscreen) |
 | `c.stack_index` | int | Stacking position (< 0 means not yet mapped) |
+
+Tag count is dynamic (1..31, set by `tag_num` in config.conf) — never hardcode 9. Use `mango.tag_count()` or `monitor.tag_count`.
 
 ### Runtime API
 
@@ -176,6 +186,7 @@ mango.stat(path)                        -- {is_file, is_dir, size} or nil
 mango.log("message")                    -- prints to compositor log (stderr)
 mango.setenv("VAR", "value")            -- sets env for future spawned children
 mango.view_tag(monitor_name, bitmask)   -- switch a monitor to view a tag
+mango.tag_count()                       -- dynamic tag count (config.tag_num, 1..31)
 ```
 
 ### IPC from shell
