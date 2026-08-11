@@ -40,6 +40,33 @@ pixman_dep = dependency('pixman-1')
 cjson_dep = dependency('libcjson')
 pangocairo_dep = dependency('pangocairo')
 
+# Lua scripting — prefer LuaJIT, fall back to Lua 5.4
+lua_plugin_opt = get_option('lua_plugin')
+luajit_dep = dependency('luajit', required : false)
+if lua_plugin_opt.disabled()
+  lua_dep = []
+  lua_found = false
+  message('Lua plugin disabled (-Dlua_plugin=disabled)')
+elif luajit_dep.found()
+  lua_dep = luajit_dep
+  lua_found = true
+  message('Using LuaJIT for Lua plugin')
+else
+  lua54_dep = dependency('lua-5.4', required : false)
+  if lua54_dep.found()
+    lua_dep = lua54_dep
+    lua_found = true
+    message('Using Lua 5.4 for Lua plugin')
+  else
+    if lua_plugin_opt.enabled()
+      error('lua_plugin=enabled but neither luajit nor lua-5.4 was found')
+    endif
+    lua_dep = []
+    lua_found = false
+    message('Lua not found — Lua plugin disabled')
+  endif
+endif
+
 # version info
 git = find_program('git', required : false)
 is_git_repo = false
@@ -93,30 +120,41 @@ if get_option('asan')
   link_args += '-fsanitize=address'
 endif
 
+mango_deps = [
+  libm,
+  libdrm,
+  xcb,
+  xlibs,
+  libscenefx_dep,
+  wayland_server_dep,
+  wlroots_dep,
+  xkbcommon_dep,
+  libinput_dep,
+  libwayland_client_dep,
+  pcre2_dep,
+  pixman_dep,
+  cjson_dep,
+  pangocairo_dep,
+]
+
+mango_c_args = c_args
+
+if lua_found
+  mango_deps += lua_dep
+  mango_c_args += '-DLUA_PLUGIN'
+  mango_c_args += '-DMANGODATADIR="@0@"'.format(join_paths(prefix, 'share/mango'))
+endif
+
 executable('mango',
   'src/mango.c',
   'src/common/util.c',
+  'src/common/json_mini.c',
   'src/draw/text-node.c',
 
   wayland_sources,
-  dependencies : [
-    libm,
-    libdrm,
-    xcb,
-    xlibs,
-    libscenefx_dep,
-    wayland_server_dep,
-    wlroots_dep,
-    xkbcommon_dep,
-    libinput_dep,
-    libwayland_client_dep,
-    pcre2_dep,
-    pixman_dep,
-    cjson_dep,
-    pangocairo_dep,
-  ],
+  dependencies : mango_deps,
   install : true,
-  c_args : c_args,
+  c_args : mango_c_args,
   link_args : link_args,
 )
 
@@ -154,3 +192,26 @@ install_data('assets/mango.desktop', install_dir : desktop_install_dir)
 install_data('assets/mango-portals.conf', install_dir : portal_install_dir)
 install_data('assets/config.conf', install_dir : join_paths(sysconfdir, 'mango'))
 install_data('mmsg/mmsg.1', install_dir : join_paths(mandir, 'man1'))
+
+# Lua plugin assets — installed only when present in the source tree
+# (added by later phases of the Lua rebase)
+fs = import('fs')
+lua_install_dir = join_paths(prefix, 'share/mango/lua')
+if fs.exists('assets/init.lua.default')
+  install_data('assets/init.lua.default', install_dir : lua_install_dir)
+endif
+if fs.exists('assets/util/spawn_target.lua')
+  install_data('assets/util/spawn_target.lua', install_dir : join_paths(lua_install_dir, 'util'))
+endif
+if fs.exists('assets/util/rules.lua')
+  install_data('assets/util/rules.lua', install_dir : join_paths(lua_install_dir, 'util'))
+endif
+if fs.exists('assets/plugins/per_tag_mode.lua')
+  install_data('assets/plugins/per_tag_mode.lua', install_dir : join_paths(lua_install_dir, 'plugins'))
+endif
+if fs.exists('assets/plugins/session.lua')
+  install_data('assets/plugins/session.lua', install_dir : join_paths(lua_install_dir, 'plugins'))
+endif
+if fs.exists('assets/autostart.sh.example')
+  install_data('assets/autostart.sh.example', install_dir : join_paths(prefix, 'share/mango/examples'))
+endif
