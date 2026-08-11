@@ -4798,5 +4798,10 @@ void reload_config(const Arg *arg) {
 	reset_tag(old_tag_num);
 	reset_option();
 	printstatus(IPC_WATCH_ARRANGGE);
+#ifdef LUA_PLUGIN
+	/* lua_fire_config_reload_hook is defined later in lua_plugin.h (same TU) */
+	extern void lua_fire_config_reload_hook(void);
+	lua_fire_config_reload_hook();
+#endif
 	return;
 }
