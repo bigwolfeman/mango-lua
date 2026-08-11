@@ -391,10 +391,10 @@ static void handle_command(int client_fd, const char *cmd_raw) {
 		char *saveptr;
 		char *token = strtok_r(dispatch_copy, ",", &saveptr);
 		while (token && token_count < 6) {
-			while (*token == ' ' || *token == '\t')
+			while (*token == ' ' || *token == '	')
 				token++;
 			char *end = token + strlen(token) - 1;
-			while (end >= token && (*end == ' ' || *end == '\t'))
+			while (end >= token && (*end == ' ' || *end == '	'))
 				*end-- = '\0';
 			tokens[token_count++] = token;
 			if (token_count >= 5)
@@ -402,6 +402,20 @@ static void handle_command(int client_fd, const char *cmd_raw) {
 			else
 				token = strtok_r(NULL, ",", &saveptr);
 		}
+
+#ifdef LUA_PLUGIN
+		/* IPC->Lua bridge: "mmsg dispatch lua,<func_name>[,arg2...]"
+		 * tokens[0] == "lua", tokens[1] is a global Lua function name,
+		 * tokens[2..] are passed as string arguments. All Lua calls go
+		 * through lua_pcall with the lua_in_hook reentrancy guard — a Lua
+		 * error can never propagate into the compositor.
+		 * lua_ipc_dispatch() is defined in lua_plugin.h (same TU). */
+		if (token_count > 0 && strcmp(tokens[0], "lua") == 0) {
+			lua_ipc_dispatch(client_fd, tokens, token_count);
+			free(dispatch_copy);
+			return;
+		}
+#endif
 
 		Arg arg = {0};
 		void (*func)(const Arg *) = parse_func_name(

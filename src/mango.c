@@ -100,6 +100,11 @@
 #endif
 #include "common/util.h"
 #include "draw/text-node.h"
+#ifdef LUA_PLUGIN
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+#endif
 
 /* macros */
 #define MANGO_MAX(A, B) ((A) > (B) ? (A) : (B))
@@ -461,6 +466,9 @@ struct Client {
 	float focused_opacity;
 	float unfocused_opacity;
 	char oldmonname[128];
+	/* Monitor name requested by a Lua rule via on_rule return table.
+	 * Used by fullscreennotify() to relocate before setfullscreen(). */
+	char *rule_target_monitor;
 	int32_t noblur;
 	float blur_opacity;
 	struct wlr_ext_foreign_toplevel_handle_v1 *ext_foreign_toplevel;
@@ -1196,6 +1204,14 @@ static struct wl_event_source *sync_keymap;
 #include "animation/layer.h"
 #include "animation/tag.h"
 #include "dispatch/bind_define.h"
+#ifdef LUA_PLUGIN
+/* Forward-declare the Lua state and the IPC->Lua bridge entry point so
+ * ipc/ipc.h (included below) can reach them for the `dispatch lua,...`
+ * branch. The actual definitions are in lua_plugin.h, which is a later
+ * include in this same translation unit. */
+static lua_State *L;
+static void lua_ipc_dispatch(int client_fd, char **tokens, int token_count);
+#endif
 #include "ext-protocol/all.h"
 #include "fetch/fetch.h"
 #include "ipc/ipc.h"
@@ -1206,6 +1222,12 @@ static struct wl_event_source *sync_keymap;
 #include "layout/scroll.h"
 #include "layout/vertical.h"
 #include "overview/overview.h"
+#ifdef LUA_PLUGIN
+#include "lua_plugin.h"
+/* ui_client.h depends on Lua state `L` and the forward-decl'd
+ * ui_register_lua_api() emitted by lua_plugin.h; include it AFTER. */
+#include "ui_client.h"
+#endif
 
 void client_change_mon(Client *c, Monitor *m) {
 	setmon(c, m, c->tags, true);
@@ -1857,6 +1879,14 @@ void applyrules(Client *c) {
 
 	int32_t fullscreen_state_backup =
 		c->isfullscreen || client_wants_fullscreen(c);
+
+#ifdef LUA_PLUGIN
+	lua_fire_rule_hook(c);
+	if (c->rule_target_monitor && c->mon) {
+		mon = c->mon;
+		newtags = c->tags;
+	}
+#endif
 
 	bool should_init_get_focus =
 		!c->isopensilent &&
@@ -2716,6 +2746,10 @@ void cleanuplisteners(void) {
 void cleanup(void) {
 	allow_frame_scheduling = false;
 
+#ifdef LUA_PLUGIN
+	/* Before ipc_cleanup() so no script is mid-call on a dead socket. */
+	lua_plugin_shutdown();
+#endif
 	ipc_cleanup();
 	cleanuplisteners();
 #ifdef XWAYLAND
@@ -4033,6 +4067,21 @@ void // 0.7 custom
 destroynotify(struct wl_listener *listener, void *data) {
 	/* Called when the xdg_toplevel is destroyed. */
 	Client *c = wl_container_of(listener, c, destroy);
+#ifdef LUA_PLUGIN
+	{
+		/* Capture identity info before free(c) */
+		const char *_appid = client_get_appid(c);
+		const char *_title = client_get_title(c);
+		pid_t        _pid   = c->pid;
+		char _appid_buf[256], _title_buf[256];
+		strncpy(_appid_buf, _appid ? _appid : "", sizeof(_appid_buf) - 1);
+		strncpy(_title_buf, _title ? _title : "", sizeof(_title_buf) - 1);
+		_appid_buf[sizeof(_appid_buf)-1] = '\0';
+		_title_buf[sizeof(_title_buf)-1] = '\0';
+		lua_handle_free(c);
+		lua_fire_destroy_hook(_appid_buf, _title_buf, _pid);
+	}
+#endif
 	wl_list_remove(&c->destroy.link);
 	wl_list_remove(&c->set_title.link);
 	wl_list_remove(&c->fullscreen.link);
@@ -4052,6 +4101,7 @@ destroynotify(struct wl_listener *listener, void *data) {
 		wl_list_remove(&c->map.link);
 		wl_list_remove(&c->unmap.link);
 	}
+	free(c->rule_target_monitor);
 	free(c);
 }
 
@@ -4201,6 +4251,9 @@ void focusclient(Client *c, int32_t lift) {
 		}
 	}
 	printstatus(IPC_WATCH_ARRANGGE);
+#ifdef LUA_PLUGIN
+	lua_fire_focus_hook(c, last_focus_client);
+#endif
 
 	if (!c) {
 
@@ -4252,6 +4305,27 @@ fullscreennotify(struct wl_listener *listener, void *data) {
 
 	if (!c || c->iskilling)
 		return;
+
+#ifdef LUA_PLUGIN
+	/* A Lua rule may have requested this client live on a specific monitor.
+	 * Relocate BEFORE fullscreen math so the geometry targets the right output.
+	 * setmon() internally calls setfullscreen(c, c->isfullscreen) — that's a
+	 * no-op here because isfullscreen hasn't flipped yet; the real work
+	 * happens in the setfullscreen() call below. */
+	if (c->rule_target_monitor && c->mon) {
+		Monitor *target = NULL;
+		Monitor *iter;
+		wl_list_for_each(iter, &mons, link) {
+			if (iter->wlr_output && iter->wlr_output->name &&
+				strcmp(iter->wlr_output->name, c->rule_target_monitor) == 0) {
+				target = iter;
+				break;
+			}
+		}
+		if (target && target != c->mon)
+			setmon(c, target, c->tags, false);
+	}
+#endif
 
 	setfullscreen(c, client_wants_fullscreen(c), true);
 }
@@ -4369,6 +4443,12 @@ keybinding(uint32_t state, bool locked, uint32_t mods, xkb_keysym_t sym,
 	if (is_keyboard_shortcut_inhibitor(seat->keyboard_state.focused_surface)) {
 		return false;
 	}
+
+#ifdef LUA_PLUGIN
+	if (state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+	    lua_check_keybinding(mods, sym))
+		return 1;
+#endif
 
 	for (ji = 0; ji < config.key_bindings_count; ji++) {
 		if (config.key_bindings_count < 1)
@@ -4948,6 +5028,9 @@ mapnotify(struct wl_listener *listener, void *data) {
 	c->is_pending_open_animation = true;
 	resize(c, c->geom, 0);
 	printstatus(IPC_WATCH_ARRANGGE);
+#ifdef LUA_PLUGIN
+	lua_fire_hook(HOOK_CLIENT_MAP, c);
+#endif
 }
 
 void maximizenotify(struct wl_listener *listener, void *data) {
@@ -5384,6 +5467,11 @@ void pointerfocus(Client *c, struct wlr_surface *surface, double sx, double sy,
 // 修改printstatus函数，接受掩码参数
 void printstatus(enum ipc_watch_type type) {
 	wl_signal_emit(&mango_print_status, &type);
+#ifdef LUA_PLUGIN
+	/* Every status pulse (plan §4.4 Option A); lua_in_hook prevents
+	 * recursion when a Lua API call itself triggers printstatus. */
+	lua_fire_hook_status();
+#endif
 }
 
 // 会话销毁时的回调
@@ -6662,6 +6750,11 @@ void setup(void) {
 	sync_keymap = wl_event_loop_add_timer(wl_display_get_event_loop(dpy),
 										  synckeymap, NULL);
 #endif
+#ifdef LUA_PLUGIN
+	/* After ipc_init so the IPC socket/env exist when init.lua runs —
+	 * scripts may spawn children or rely on MANGO_INSTANCE_SIGNATURE. */
+	lua_plugin_init();
+#endif
 }
 
 void startdrag(struct wl_listener *listener, void *data) {
@@ -6960,6 +7053,9 @@ void unmapnotify(struct wl_listener *listener, void *data) {
 	c->image_capture_source = NULL;
 	init_client_properties(c);
 
+#ifdef LUA_PLUGIN
+	lua_fire_hook(HOOK_CLIENT_UNMAP, c);
+#endif
 	wlr_scene_node_destroy(&c->scene->node);
 	printstatus(IPC_WATCH_ARRANGGE);
 	motionnotify(0, NULL, 0, 0, 0, 0);
@@ -7131,6 +7227,18 @@ void updatetitle(struct wl_listener *listener, void *data) {
 	}
 	if (c == focustop(c->mon))
 		printstatus(IPC_WATCH_ARRANGGE);
+#ifdef LUA_PLUGIN
+	/* Only re-fire rules for mapped clients. Pre-map title changes (kitty
+	 * sets its title before mapping) would otherwise fire on_rule while the
+	 * client has no monitor; any overrides applied then are wiped by the
+	 * commit/map sequence, and Lua-side matchers consume their match entry
+	 * for nothing. applyrules() has the same mapped guard. */
+	{
+		struct wlr_surface *s = client_surface(c);
+		if (s && s->mapped)
+			lua_fire_rule_hook(c);
+	}
+#endif
 }
 
 void // 17 fix to 0.5
@@ -7157,6 +7265,9 @@ urgent(struct wl_listener *listener, void *data) {
 void view_in_mon(const Arg *arg, bool want_animation, Monitor *m,
 				 bool changefocus) {
 	uint32_t i, tmptag;
+#ifdef LUA_PLUGIN
+	uint32_t old_view_tags = m ? m->tagset[m->seltags] : 0;
+#endif
 
 	if (!m || (arg->ui != (~0 & TAGMASK) && m->isoverview)) {
 		return;
@@ -7213,6 +7324,16 @@ toggleseltags:
 		focusclient(focustop(m), 1);
 	arrange(m, want_animation, true);
 	printstatus(IPC_WATCH_ARRANGGE);
+
+#ifdef LUA_PLUGIN
+	/* Notify Lua plugins of the new active tag bitmask. Fire only if it
+	 * actually changed, to avoid spurious notifications on no-op views. */
+	{
+		uint32_t new_view_tags = m->tagset[m->seltags];
+		if (new_view_tags != old_view_tags)
+			lua_fire_tag_view_hook(m, new_view_tags, old_view_tags);
+	}
+#endif
 }
 
 void view(const Arg *arg, bool want_animation) {

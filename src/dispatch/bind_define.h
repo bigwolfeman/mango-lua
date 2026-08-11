@@ -1135,6 +1135,56 @@ void spawn(const Arg *arg) {
 	return;
 }
 
+/* spawn_with_pid — variant of spawn() that captures the child pid in the
+ * parent and returns it. Used by mango.spawn_pid() from the Lua layer for
+ * PID-based window targeting (e.g. Steam/Proton games whose appid is set
+ * after map). The fork/exec body mirrors spawn() exactly — any change to
+ * the child-side semantics there must be reflected here.
+ *
+ * Returns the child pid on success, -1 on fork failure or NULL cmd. */
+pid_t spawn_with_pid(const char *cmd) {
+	if (!cmd)
+		return -1;
+
+	pid_t pid = fork();
+	if (pid < 0)
+		return -1;
+
+	if (pid == 0) {
+		// child — same shape as spawn()
+		signal(SIGSEGV, SIG_DFL);
+		signal(SIGABRT, SIG_DFL);
+		signal(SIGILL, SIG_DFL);
+		signal(SIGCHLD, SIG_DFL);
+
+		// close all file descriptors inherited from the parent process to
+		// prevent IPC handle leakage that can block clients
+		int fd_max = sysconf(_SC_OPEN_MAX);
+		for (int i = 3; i < fd_max; i++) {
+			close(i);
+		}
+
+		dup2(STDERR_FILENO, STDOUT_FILENO);
+		setsid();
+
+		wordexp_t p;
+		if (wordexp(cmd, &p, 0) != 0) {
+			wlr_log(WLR_DEBUG, "mango: wordexp failed for '%s'\n", cmd);
+			_exit(EXIT_FAILURE);
+		}
+
+		execvp(p.we_wordv[0], p.we_wordv);
+
+		wlr_log(WLR_DEBUG, "mango: execvp '%s' failed: %s\n", p.we_wordv[0],
+				strerror(errno));
+		wordfree(&p);
+		_exit(EXIT_FAILURE);
+	}
+
+	/* parent */
+	return pid;
+}
+
 void spawn_on_empty(const Arg *arg) {
 	bool is_empty = true;
 	Client *c = NULL;
