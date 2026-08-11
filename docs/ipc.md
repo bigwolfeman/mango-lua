@@ -78,3 +78,39 @@ mmsg dispatch exchange_client,left client,375
 # operate current client
 mmsg dispatch exchange_client,left
 ````
+
+---
+
+## Fork extension: Lua dispatch (mango-lua only)
+
+> **This section applies only to the mango-lua fork** (builds with `LUA_PLUGIN`). Upstream MangoWC does not have a Lua runtime and will reject this dispatch target.
+
+```bash
+mmsg dispatch lua,<FN_NAME>[,arg,...]
+```
+
+Invokes the Lua global function `FN_NAME` in the live compositor's Lua state (the state that loaded `~/.config/mango/lua/init.lua`).
+
+**Semantics:**
+
+- `FN_NAME` must resolve to a global **function** in the Lua state; anything else (missing, nil, non-function) is an error.
+- Up to ~5 additional comma-separated tokens are passed to the function as **string** arguments. No type coercion — parse numbers inside Lua if needed.
+- The function runs synchronously inside the compositor's event loop; long-running functions will block the compositor. Return values are discarded.
+- Responds with a JSON status line: `{"success":true}` on success, or a JSON error object (e.g. unknown function, Lua runtime error) on failure. The compositor never crashes on a Lua error.
+
+**Examples:**
+
+```bash
+# Trigger the bundled session plugin
+mmsg dispatch lua,session_save
+mmsg dispatch lua,session_restore
+
+# Call a custom global with string args
+mmsg dispatch lua,my_plugin_command,arg1,arg2
+```
+
+**Notes:**
+
+- Like all `mmsg` commands, this requires `MANGO_INSTANCE_SIGNATURE` to be set (the compositor exports it to its spawned children automatically).
+- Lua hook events (window map/focus/etc.) do **not** travel over this socket — they are delivered in-process via `mango.on(...)`. The `lua` dispatch target exists only for out-of-process → in-process entry points (scripts, keybinds in other tools, debug helpers).
+- This replaces the removed dwl-ipc form `mmsg -s -d lua,<FN_NAME>[,arg,...]`; the argument semantics are unchanged.
