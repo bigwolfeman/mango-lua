@@ -102,6 +102,22 @@ static void remove_workspace_by_tag(uint32_t tag, Monitor *m) {
 	}
 }
 
+/* noctalia (and other ext-workspace bars) sort pills by protocol coordinates.
+ * Empty coords fall back to compositor announce order, which is 9..1 here. */
+static void set_workspace_coordinates(struct wlr_ext_workspace_handle_v1 *ext,
+									  int32_t tag) {
+	struct wl_array coords;
+	uint32_t *coord;
+
+	wl_array_init(&coords);
+	coord = wl_array_add(&coords, sizeof(*coord));
+	if (coord) {
+		*coord = (uint32_t)tag;
+		wlr_ext_workspace_handle_v1_set_coordinates(ext, &coords);
+	}
+	wl_array_release(&coords);
+}
+
 static void add_workspace_by_tag(int32_t tag, Monitor *m) {
 	const char *name = get_name_from_tag(tag);
 
@@ -115,6 +131,7 @@ static void add_workspace_by_tag(int32_t tag, Monitor *m) {
 	wlr_ext_workspace_handle_v1_set_group(workspace->ext_workspace,
 										  m->ext_group);
 	wlr_ext_workspace_handle_v1_set_name(workspace->ext_workspace, name);
+	set_workspace_coordinates(workspace->ext_workspace, tag);
 
 	workspace->activate.notify = handle_ext_workspace_activate;
 	wl_signal_add(&workspace->ext_workspace->events.activate,
