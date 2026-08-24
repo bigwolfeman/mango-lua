@@ -5,6 +5,7 @@
   libxcb,
   libdrm,
   libxkbcommon,
+  luajit,
   pcre2,
   pango,
   cjson,
@@ -22,6 +23,7 @@
   wlroots_0_20,
   libGL,
   enableXWayland ? true,
+  enableLua ? true,
   debug ? false,
 }:
 stdenv.mkDerivation {
@@ -35,6 +37,7 @@ stdenv.mkDerivation {
 
   mesonFlags = [
     (lib.mesonEnable "xwayland" enableXWayland)
+    (lib.mesonEnable "lua_plugin" enableLua)
     (lib.mesonBool "asan" debug)
   ];
 
@@ -59,6 +62,9 @@ stdenv.mkDerivation {
     scenefx
     libGL
     libdrm
+  ]
+  ++ lib.optionals enableLua [
+    luajit
   ]
   ++ lib.optionals enableXWayland [
     libX11
