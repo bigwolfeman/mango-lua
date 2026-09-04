@@ -92,16 +92,25 @@ omission found here. Conflating the two in one diff would make the 182-site
 mechanical change harder to review against its own stated scope.
 
 **Add the `config.smartgaps` check inside `check_hit_no_border` itself**
-instead of at each call site. Considered, and likely the better long-term
-fix, but rejected for this filing's proposal: `check_hit_no_border` has
-other call sites (`client_draw_border`, `client_draw_shadow`,
-`client_draw_shield`, `client_draw_blur`) that each already combine its
-result with `config.smartgaps` explicitly and separately, exactly because
-the two questions ("is the border hidden" vs. "how much geometry space does
-a hidden border still reserve") are genuinely different at each of those
-sites. Folding `smartgaps` into `check_hit_no_border` would change its
-answer for every caller at once and risks fixing this one site while
-silently breaking the others' already-correct explicit handling.
+instead of at each call site. Considered, and rejected.
+
+`check_hit_no_border` has five call sites, and they split two ways. Two pair
+it with `config.smartgaps` immediately and explicitly —
+`src/animation/client.h:621` (`client_draw_border`, whose 630/633 branches
+are the canonical statement of the distinction) and `:1382`. Three do not:
+`src/animation/client.h:296`, `src/dispatch/bind_define.h:2244`, and the
+`cbw` line this note is about.
+
+That split is the argument against folding `smartgaps` in. The function
+answers "is the border hidden", which is genuinely a different question from
+"how much geometry space does a hidden border still reserve". Three callers
+want only the first question answered. Changing the function changes the
+answer for all five at once, fixing one site by silently altering two that
+are correct today.
+
+Whether `:296` and `bind_define.h:2244` *should* consult `smartgaps` is a
+separate question this note does not settle. `:296` is inside the shadow
+path, which `tasks.md` T011 deletes outright, so it may resolve itself.
 
 ## Acceptance criteria
 
