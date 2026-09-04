@@ -443,3 +443,29 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   Recovered by confirming the working-tree diff was byte-identical to the
   stash's before resetting and popping. `ui/target/` is now in `.gitignore`,
   and the correct order is commit-then-merge, never stash-then-merge.
+- 2026-09-04 **Diagnosed the overview defect L2-CANVAS observed and left.** An
+  `above`-layer decoration measures 0 px in overview while `below` still draws.
+
+  Cause, from `src/overview/overview.h:190`: `overview_card_add` creates
+  `c->ov_card_tree = wlr_scene_tree_create(c->scene)`, and
+  `wlr_scene_tree_create` appends, so the card tree lands **above** every
+  existing child of `c->scene` — including `deco_above`. The card then covers
+  the decoration.
+
+  The code already anticipates exactly this for the other overlay it knows
+  about. Ten lines further down it raises the jump label explicitly, with a
+  comment saying the card tree is built at the top of the scene:
+
+      if (c->jump_label_node && c->jump_label_node->scene_buffer->node.enabled)
+          wlr_scene_node_raise_to_top(&c->jump_label_node->scene_buffer->node);
+
+  `deco_above` gets no equivalent. Confirmed by grep: it appears only at its
+  declaration, its creation in `mapnotify`, and its nulling in `destroynotify`,
+  and is never raised.
+
+  **This is a defect in this feature's own new code, not a pre-existing one, so
+  it is in scope and gets fixed rather than filed.** The fix mirrors the jump
+  label. Held for the polish wave because L3-LUA holds the main tree; the gate
+  is `tools/probe/deco-canvas.sh` scenario 7, which today records
+  `observed above: count=0 box=none` as an observation rather than asserting on
+  it. That assertion tightens in the same change.
