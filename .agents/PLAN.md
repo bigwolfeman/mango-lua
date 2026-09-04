@@ -360,3 +360,43 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   Not verified: multi-monitor `setmon` relocation, four of the nine events
   driven with only one handler at runtime, nothing under ASan, and no event
   driven with all 16 slots full at frame rate.
+- 2026-09-04 **L3-SHAPE verified and accepted** (branch
+  `worktree-agent-abc677c5803b53593`). Merge tested in a scratch worktree since
+  L2-CANVAS holds the main tree; conflict-free. 23 shapes re-exported against
+  23 vendored, counted from the loaded tables. Unit suite 96 checks 0 failed,
+  render probe 19 checks 0 failed with 22 of 22 shapes marking the surface.
+
+  The leaf met G7 rather than abandoning it, which I had explicitly allowed it
+  to abandon. `lgi` is not installed, but `/usr/lib/libcairo.so.2` is, and
+  LuaJIT's FFI reaches it directly, so it renders into a real ARGB32 surface and
+  asserts geometry: `rounded_rect` leaves all four corners at alpha 0 where
+  `rectangle` fills them.
+
+  **It mutation-tested its own suites, and I re-ran that independently — but my
+  first two mutations were no-ops and I nearly reported a good suite as weak.**
+  I patched `"hexagon",` at line 68, which is the *guard* list rather than the
+  copy loop, and I rewrote `return nil, "literal"`, which is not the shape of
+  the rejection path (it builds its message through a `fail()` helper). Both
+  edits changed nothing and both suites passed, which reads exactly like a
+  toothless test. Checking that the mutation had actually taken effect is what
+  separated the two cases. Against the real targets: neutering `fail()` so bad
+  input silently returns black fails **66 of 96 checks**, naming "parse rejects
+  a boolean" and "parse rejects nil instead of defaulting to black"; skipping a
+  shape in the copy loop fails at load.
+
+  Left for L3-LUA, from the leaf's probe: `cr:transform()` receives a plain Lua
+  table of the six matrix components, not an object, because `matrix.lua`'s
+  Cairo constructor was removed during vendoring; `shape.radial_progress` paints
+  as it goes with ten `stroke` calls, so a caller sets source and line width
+  first and must not stroke after; and `shape.lua` calls exactly 17 context
+  methods, which the probe cdefs.
+
+  A trap it found for T080's install rules: `assets/deco` must never go on
+  `package.path` directly. The vendored module is required under the bare name
+  `shape`, so a search path pointing at that directory resolves to
+  `assets/deco/shape.lua` and recurses.
+
+  Not verified: none of it has been loaded inside the compositor process. There
+  is no Cairo binding yet, so the probe's FFI shim stands in for one, and
+  whether `debug.getinfo` yields a usable path under the compositor's loader is
+  inferred rather than observed.
