@@ -469,3 +469,54 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   is `tools/probe/deco-canvas.sh` scenario 7, which today records
   `observed above: count=0 box=none` as an observation rather than asserting on
   it. That assertion tightens in the same change.
+- 2026-09-04 **L4-MOTION verified and accepted. All four user stories are
+  implemented.** Suites all green on the fully merged tree.
+
+  **It ran its gates under load rather than in isolation, and that is the
+  single best verification decision anyone made this build.** Nine gates passed
+  individually; two failed when run under each other's load:
+  - A real defect in its own code. `redraws_this_gesture` reset on every settle
+    *completion*, and a loaded machine completes settles between drag steps, so
+    one user gesture became several and the FR-023 cap of 5 restarted in each.
+    Measured 8 repaints against 4 on an idle machine. A drag is now one gesture
+    for as long as the client is `grabc`.
+  - Flakiness in **my** harness. `tools/gate-run.sh` waited a fixed 2.5s for
+    Xwayland plus xterm, and under load the x11 scenario captured one client
+    instead of two, making the main suite report DIFFERS for a non-code reason.
+    It fixed my tool by polling for `xwl=1` after the sleep.
+
+  Three more found by measuring: `initial` had to come from a `placed_against`
+  box rather than `animation.current`, which has already snapped; a same-target
+  guard, without which the settle re-armed roughly 60 times a second and
+  converged on nothing; and a `uint32_t` millisecond wrap that at 49.7 days of
+  uptime would have pinned `need_output_flush` for another 49 days.
+
+- 2026-09-04 **Overview `deco_above` defect fixed, and the gate that had been
+  passing while it was visible.** An above-layer decoration now measures 509600
+  px where it measured 0. `deco-canvas.sh` scenario 7 had printed the zero as an
+  *observation* and passed; it now asserts, and reverting the one-line fix makes
+  it report `FAIL above draws in overview: count=0 box=none`. `deco_below` is
+  deliberately left under the card, which is correct for content-layer
+  decorations.
+
+- 2026-09-04 **Integration defect between two parallel leaves: `settle` is built
+  but unreachable.** `src/lua_canvas.h:1030` rejects the `settle` table, while
+  `src/deco/decoration.h:66-68` carries `settle_override`, `settle_delay` and
+  `settle_duration` to support it. The bindings leaf was right when it wrote the
+  rejection — no task then gave a decoration its own clock — and the motion leaf
+  then built exactly that. Both locally correct, and the capability is dead from
+  Lua. Handed to L5-POLISH with the resolution: accept `delay` and `duration`,
+  keep rejecting `curve` by name, because the curve selects a baked table.
+
+- 2026-09-04 **Audited for more of that class, and found none.** Two passes:
+  every one of `Decoration`'s 32 fields checked for whether it is reachable from
+  `src/lua_canvas.h`, and every field in `contracts/lua-api.md` §3's spec table
+  checked for whether `attach` parses it. All twelve documented fields are
+  parsed. The eight struct fields absent from the binding are internal
+  placement caches, the scene buffer, settle bookkeeping and the budget warning
+  throttle — correctly not exposed. `settle` was the only reachability gap.
+
+  A first version of this audit produced three false positives by matching
+  local variables inside a function rather than struct fields, which is worth
+  recording: a crude audit that reports nothing is indistinguishable from a
+  careful one until you check what it actually matched.
