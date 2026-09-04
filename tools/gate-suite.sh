@@ -57,4 +57,15 @@ run gaps-three     --conf "$CONFDIR/gaps.conf" --clients 3
 run radius         --conf "$CONFDIR/radius.conf" --clients 2
 run x11            --conf "$CONFDIR/gaps.conf" --clients 1 --x11
 
+# Make the manifest path-independent so two runs can be diffed directly.
+sed -i "s|$OUT/|<outdir>/|g" "$MANIFEST"
+
 echo "manifest: $MANIFEST"
+if [ -r tools/gate-baseline/manifest.txt ]; then
+    if diff -q tools/gate-baseline/manifest.txt "$MANIFEST" >/dev/null; then
+        echo "GATE: identical to tools/gate-baseline/manifest.txt"
+    else
+        echo "GATE: DIFFERS from tools/gate-baseline/manifest.txt"
+        diff tools/gate-baseline/manifest.txt "$MANIFEST" | head -40
+    fi
+fi

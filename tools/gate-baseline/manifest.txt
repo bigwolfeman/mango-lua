@@ -1,0 +1,35 @@
+single sha256=227d96fd9e369cd0428e96e9c8d6d38ca229c309216713cd1e877429b6ee4ef6
+single focused   box=0,0+1280x720 top=3 right=3 bottom=3 left=3 content=3,3 size=1274x714 corners=round,round,round,round
+single unfocused no pixels matching 00ffff in <outdir>/single.png
+single   client gate-1 xwl=0 focus=1 geom=0,0+1280x720
+two sha256=f77368b1547e0d56e1879370b1a177661c575704ae9e1caed6e2487570e97de2
+two focused   box=0,0+704x720 top=3 right=3 bottom=3 left=3 content=3,3 size=698x714 corners=round,round,round,round
+two unfocused box=704,0+576x720 top=3 right=3 bottom=3 left=3 content=707,3 size=570x714 corners=round,round,round,round
+two   client gate-2 xwl=0 focus=1 geom=0,0+704x720
+two   client gate-1 xwl=0 focus=0 geom=704,0+576x720
+gaps sha256=fbaf32dd077ef8cb017d2ccd66567204822fd3483cc873a2d3efd21d8d7912b9
+gaps focused   box=20,20+695x680 top=3 right=3 bottom=3 left=3 content=23,23 size=689x674 corners=round,round,round,round
+gaps unfocused box=735,20+525x680 top=3 right=3 bottom=3 left=3 content=738,23 size=519x674 corners=round,round,round,round
+gaps   client gate-2 xwl=0 focus=1 geom=20,20+695x680
+gaps   client gate-1 xwl=0 focus=0 geom=735,20+525x680
+gaps-focusnext sha256=4ab902244ec7d990719efb4a4bd24f25af3d032678e8a0b0dfffb440b8170152
+gaps-focusnext focused   box=735,20+525x680 top=3 right=3 bottom=3 left=3 content=738,23 size=519x674 corners=round,round,round,round
+gaps-focusnext unfocused box=20,20+695x680 top=3 right=3 bottom=3 left=3 content=23,23 size=689x674 corners=round,round,round,round
+gaps-focusnext   client gate-2 xwl=0 focus=0 geom=20,20+695x680
+gaps-focusnext   client gate-1 xwl=0 focus=1 geom=735,20+525x680
+gaps-three sha256=b03ad70776d97c7d54ab2716d86b273da51086a190a7c7d0ecaeadd70b89ba1e
+gaps-three focused   box=20,20+695x680 top=3 right=3 bottom=3 left=3 content=23,23 size=689x674 corners=round,round,round,round
+gaps-three unfocused box=735,20+525x680 top=3 right=0 bottom=3 left=0 content=735,23 size=525x674 corners=round,round,round,round
+gaps-three   client gate-3 xwl=0 focus=1 geom=20,20+695x680
+gaps-three   client gate-2 xwl=0 focus=0 geom=735,20+525x330
+gaps-three   client gate-1 xwl=0 focus=0 geom=735,370+525x330
+radius sha256=ce21cc33a390ce5509dd035e3d087ae7b16ed5acb38d72915565ea95d1434c91
+radius focused   box=20,20+695x680 top=3 right=3 bottom=3 left=3 content=23,23 size=689x674 corners=round,round,round,round
+radius unfocused box=735,20+525x680 top=3 right=3 bottom=3 left=3 content=738,23 size=519x674 corners=round,round,round,round
+radius   client gate-2 xwl=0 focus=1 geom=20,20+695x680
+radius   client gate-1 xwl=0 focus=0 geom=735,20+525x680
+x11 sha256=69f4bb2b7b4c12883d5f7f2a7001219eb01478959bc4b533e4001d145e1ffa5c
+x11 focused   box=20,20+695x680 top=3 right=3 bottom=3 left=3 content=23,23 size=689x674 corners=round,round,round,round
+x11 unfocused box=735,20+525x680 top=3 right=3 bottom=3 left=3 content=738,23 size=519x674 corners=round,round,round,round
+x11   client gate-x11 xwl=1 focus=1 geom=20,20+695x680
+x11   client gate-1 xwl=0 focus=0 geom=735,20+525x680
