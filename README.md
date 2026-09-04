@@ -109,6 +109,17 @@ mango.on("on_status_change",  function() ... end)   -- compositor status pulse (
 mango.on("on_tag_view",       function(mon, new_tags, old_tags) ... end)
 ```
 
+`mango.on` **adds** a handler and returns a handle; several handlers can watch
+the same event and they fire in registration order. `mango.off(handle)` removes
+one. Registering a second handler no longer replaces the first, so the old
+`mango.on(event, function() end)` unregister idiom is broken — see
+[docs/lua-hooks.md](docs/lua-hooks.md) for the migration.
+
+```lua
+local h = mango.on("on_client_map", function(c) ... end)
+mango.off(h)   -- true if it removed a handler, false if the handle was stale
+```
+
 ### Window rule hook
 
 Return a table from `on_rule` to override placement; return `nil` to fall through to the next rule:

@@ -129,7 +129,61 @@ enum {
     HOOK_COUNT
 };
 
-static int lua_hook_refs[HOOK_COUNT]; /* LUA_NOREF means unregistered */
+/* Handler slots per event. mango.on() appends rather than replacing, so
+ * several plugins can observe the same event; before this, whichever script
+ * loaded last silently unregistered the others, and plugin load order is raw
+ * readdir order.
+ *
+ * The live handlers of an event are packed into the front of its row, in
+ * registration order, and mango.off() compacts the row by shifting the tail
+ * down. Contract: handlers fire in registration order, and that has to survive
+ * a removal — a free-list would let a later registration take a hole and fire
+ * ahead of handlers registered before it.
+ *
+ * Compaction moves slots, so the handle cannot carry a slot index: after one
+ * removal the index names a different handler. `generation` is instead a
+ * counter unique within the event and never reused, and mango.off() finds its
+ * handler by scanning for it. That is the same protection E-06 asks for
+ * against a stale mango.off() removing an unrelated handler, minus the index
+ * that compaction invalidates. Sixteen slots make the scan free.
+ *
+ * Generation 0 is never handed out, so 0 is not a valid handle. The generation
+ * occupies bits 8 and up; LuaJIT carries a handle through a double, so it
+ * stays exact to 2^45 registrations on one event. */
+#define LUA_HOOK_SLOTS 16
+
+typedef struct {
+    int      lua_ref;    /* LUA_NOREF means the slot is free */
+    uint32_t generation; /* unique within the event; 0 when free */
+} LuaHookSlot;
+
+static LuaHookSlot lua_hook_refs[HOOK_COUNT][16];
+_Static_assert(sizeof(lua_hook_refs[0]) / sizeof(lua_hook_refs[0][0]) ==
+                   LUA_HOOK_SLOTS,
+               "LUA_HOOK_SLOTS must match the declared second dimension");
+
+static int      lua_hook_used[HOOK_COUNT]; /* live handlers, packed at the front */
+static uint32_t lua_hook_seq[HOOK_COUNT];  /* last generation handed out */
+
+#define HOOK_HANDLE_ENCODE(hid, gen)                                           \
+    (((uint64_t)(gen) << 8) | (uint64_t)(hid))
+#define HOOK_HANDLE_ID(h)  ((uint32_t)((h) & 0xFF))
+#define HOOK_HANDLE_GEN(h) ((uint32_t)((h) >> 8))
+
+/* Drop every handler of every event. Generation counters are NOT reset: a
+ * handle minted before the clear must stay unmatchable afterwards, which is
+ * what makes a handle held across a config reload merely stale rather than a
+ * way to remove somebody else's handler. Callers that own the refs must unref
+ * them first — this only clears the table. */
+static void lua_hook_slots_clear(void) {
+    memset(lua_hook_used, 0, sizeof(lua_hook_used));
+    for (int h = 0; h < HOOK_COUNT; h++) {
+        for (int i = 0; i < LUA_HOOK_SLOTS; i++) {
+            lua_hook_refs[h][i].lua_ref    = LUA_NOREF;
+            lua_hook_refs[h][i].generation = 0;
+        }
+    }
+}
 
 /* -------------------------------------------------------------------------
  * Lua keybindings
@@ -686,35 +740,98 @@ static int lua_api_set_layout(lua_State *LL) {
 }
 
 /* -------------------------------------------------------------------------
- * Hook registration: mango.on(event_name, callback_fn)
+ * Hook registration: mango.on(event_name, callback_fn) -> handle
+ *                    mango.off(handle) -> boolean
  * ---------------------------------------------------------------------- */
+
+/* Map an event name to its hook id, or -1 if the name is unknown. */
+static int lua_hook_id_of(const char *event) {
+    if      (strcmp(event, "on_client_map")     == 0) return HOOK_CLIENT_MAP;
+    else if (strcmp(event, "on_client_unmap")   == 0) return HOOK_CLIENT_UNMAP;
+    else if (strcmp(event, "on_client_destroy") == 0) return HOOK_CLIENT_DESTROY;
+    else if (strcmp(event, "on_focus_change")   == 0) return HOOK_FOCUS_CHANGE;
+    else if (strcmp(event, "on_status_change")  == 0) return HOOK_STATUS_CHANGE;
+    else if (strcmp(event, "on_rule")           == 0) return HOOK_ON_RULE;
+    else if (strcmp(event, "on_config_reload")  == 0) return HOOK_CONFIG_RELOAD;
+    else if (strcmp(event, "on_before_reload")  == 0) return HOOK_BEFORE_RELOAD;
+    else if (strcmp(event, "on_tag_view")       == 0) return HOOK_TAG_VIEW;
+    return -1;
+}
+
+/* mango.on(event, fn) -> handle
+ *
+ * Appends. Handlers fire in registration order and each runs under its own
+ * lua_pcall, so one raising handler does not suppress the rest. Returns an
+ * opaque handle for mango.off; the handle is meaningless after a reload.
+ * Returns nil and registers nothing when the event name is unknown or every
+ * slot is in use. */
 static int lua_api_on(lua_State *LL) {
     const char *event = luaL_checkstring(LL, 1);
     luaL_checktype(LL, 2, LUA_TFUNCTION);
 
-    int hook_id = -1;
-    if      (strcmp(event, "on_client_map")     == 0) hook_id = HOOK_CLIENT_MAP;
-    else if (strcmp(event, "on_client_unmap")   == 0) hook_id = HOOK_CLIENT_UNMAP;
-    else if (strcmp(event, "on_client_destroy") == 0) hook_id = HOOK_CLIENT_DESTROY;
-    else if (strcmp(event, "on_focus_change")   == 0) hook_id = HOOK_FOCUS_CHANGE;
-    else if (strcmp(event, "on_status_change")  == 0) hook_id = HOOK_STATUS_CHANGE;
-    else if (strcmp(event, "on_rule")           == 0) hook_id = HOOK_ON_RULE;
-    else if (strcmp(event, "on_config_reload")  == 0) hook_id = HOOK_CONFIG_RELOAD;
-    else if (strcmp(event, "on_before_reload")  == 0) hook_id = HOOK_BEFORE_RELOAD;
-    else if (strcmp(event, "on_tag_view")       == 0) hook_id = HOOK_TAG_VIEW;
-    else {
+    int hook_id = lua_hook_id_of(event);
+    if (hook_id < 0) {
         fprintf(stderr, "[lua] on: unknown event '%s'\n", event);
-        return 0;
+        lua_pushnil(LL);
+        return 1;
     }
 
-    /* Release previous ref if any */
-    if (lua_hook_refs[hook_id] != LUA_NOREF)
-        luaL_unref(LL, LUA_REGISTRYINDEX, lua_hook_refs[hook_id]);
+    int slot = lua_hook_used[hook_id];
+    if (slot >= LUA_HOOK_SLOTS) {
+        fprintf(stderr, "[lua] on: all %d handler slots for '%s' in use\n",
+                LUA_HOOK_SLOTS, event);
+        lua_pushnil(LL);
+        return 1;
+    }
 
-    /* Store new callback in the registry */
+    uint32_t gen = ++lua_hook_seq[hook_id];
     lua_pushvalue(LL, 2);
-    lua_hook_refs[hook_id] = luaL_ref(LL, LUA_REGISTRYINDEX);
-    return 0;
+    lua_hook_refs[hook_id][slot].lua_ref    = luaL_ref(LL, LUA_REGISTRYINDEX);
+    lua_hook_refs[hook_id][slot].generation = gen;
+    lua_hook_used[hook_id] = slot + 1;
+
+    lua_pushinteger(LL, (lua_Integer)HOOK_HANDLE_ENCODE(hook_id, gen));
+    return 1;
+}
+
+/* mango.off(handle) -> boolean
+ *
+ * Removes exactly the handler the handle names, then compacts the row so the
+ * survivors keep firing in registration order. A stale, already-removed or
+ * malformed handle returns false and touches nothing: generations are unique
+ * within an event and never reused, so a handle can only ever match the one
+ * handler it was minted for.
+ *
+ * Removing a handler while its event is being dispatched takes effect from
+ * the next dispatch. The dispatch loop snapshots the handler functions before
+ * it starts, so the current round is unaffected either way. */
+static int lua_api_off(lua_State *LL) {
+    uint64_t handle  = (uint64_t)luaL_checkinteger(LL, 1);
+    uint32_t hook_id = HOOK_HANDLE_ID(handle);
+    uint32_t gen     = HOOK_HANDLE_GEN(handle);
+
+    if (handle == 0 || hook_id >= (uint32_t)HOOK_COUNT || gen == 0) {
+        lua_pushboolean(LL, 0);
+        return 1;
+    }
+
+    int used = lua_hook_used[hook_id];
+    for (int i = 0; i < used; i++) {
+        if (lua_hook_refs[hook_id][i].generation != gen) continue;
+
+        luaL_unref(LL, LUA_REGISTRYINDEX, lua_hook_refs[hook_id][i].lua_ref);
+        memmove(&lua_hook_refs[hook_id][i], &lua_hook_refs[hook_id][i + 1],
+                (size_t)(used - i - 1) * sizeof(lua_hook_refs[hook_id][0]));
+        lua_hook_refs[hook_id][used - 1].lua_ref    = LUA_NOREF;
+        lua_hook_refs[hook_id][used - 1].generation = 0;
+        lua_hook_used[hook_id] = used - 1;
+
+        lua_pushboolean(LL, 1);
+        return 1;
+    }
+
+    lua_pushboolean(LL, 0);
+    return 1;
 }
 
 /* -------------------------------------------------------------------------
@@ -1271,84 +1388,172 @@ static int lua_check_keybinding(uint32_t mods, xkb_keysym_t sym) {
 
 /* -------------------------------------------------------------------------
  * Hook firing helpers
+ *
+ * An event can carry up to LUA_HOOK_SLOTS handlers, so firing is a loop. Two
+ * properties the single-handler code did not have to provide:
+ *
+ *   - Each handler runs under its own lua_pcall and the loop continues past a
+ *     failure. One broken plugin must not silence the others.
+ *   - The loop iterates a snapshot of the handler *functions*, pushed onto the
+ *     stack before the first call, not the registry refs. A handler is allowed
+ *     to call mango.on or mango.off; that churns the registry free list, and
+ *     re-reading a ref mid-loop could then fetch a value that has been freed
+ *     and reissued. Copying the functions up front removes the hazard, at the
+ *     price of a removal taking effect only from the next dispatch.
+ *
+ * The lua_in_hook reentrancy guard is set around the whole loop, not per
+ * handler, so a handler cannot re-enter the same event through a compositor
+ * call halfway through the list.
  * ---------------------------------------------------------------------- */
+
+typedef struct {
+    lua_State  *L;
+    const char *name;  /* event name, for error messages */
+    int         base;  /* stack top before the snapshot */
+    int         count; /* handlers snapshotted */
+    int         index; /* 1-based cursor into the snapshot */
+} LuaHookRun;
+
+/* Snapshot the live handlers for hook_id onto LL's stack. Returns 0 (nothing
+ * pushed, nothing to do) when the event has no handlers or the stack cannot be
+ * grown. On success the caller must finish with lua_hook_end(). */
+static int lua_hook_begin(LuaHookRun *r, lua_State *LL, int hook_id,
+                          const char *name) {
+    r->L     = LL;
+    r->name  = name;
+    r->base  = LL ? lua_gettop(LL) : 0;
+    r->count = 0;
+    r->index = 0;
+
+    if (!LL || hook_id < 0 || hook_id >= HOOK_COUNT) return 0;
+    /* Room for the snapshot, plus a handler copy, its arguments, a return
+     * value, and the four extra slots lua_next needs while lua_fire_rule_hook
+     * merges an override table. Peak measured at 22 above base with all 16
+     * slots live; 16 spare keeps the margin honest if an event gains an
+     * argument. */
+    if (!lua_checkstack(LL, LUA_HOOK_SLOTS + 16)) {
+        fprintf(stderr, "[lua] %s: cannot grow Lua stack, event dropped\n",
+                name);
+        return 0;
+    }
+    /* The row is packed and ordered, so this is registration order. */
+    for (int i = 0; i < lua_hook_used[hook_id]; i++) {
+        lua_rawgeti(LL, LUA_REGISTRYINDEX, lua_hook_refs[hook_id][i].lua_ref);
+        r->count++;
+    }
+    if (r->count == 0) return 0;
+    return 1;
+}
+
+/* Push the next handler, ready for its arguments. Returns 0 when the snapshot
+ * is exhausted. */
+static int lua_hook_next(LuaHookRun *r) {
+    if (r->index >= r->count) return 0;
+    r->index++;
+    lua_pushvalue(r->L, r->base + r->index);
+    return 1;
+}
+
+/* Call the handler pushed by lua_hook_next. Returns 1 on success with
+ * nresults values on the stack, 0 on error with the message already reported
+ * and popped. Never propagates a Lua error into the compositor. */
+static int lua_hook_call(LuaHookRun *r, int nargs, int nresults) {
+    if (lua_pcall(r->L, nargs, nresults, 0) == LUA_OK) return 1;
+    /* error(t) with a non-string t leaves a value lua_tostring cannot convert,
+     * and it returns NULL rather than raising. Name the type instead of
+     * handing NULL to printf. */
+    const char *msg = lua_tostring(r->L, -1);
+    fprintf(stderr, "[lua] %s handler %d/%d error: %s\n", r->name, r->index,
+            r->count, msg ? msg : luaL_typename(r->L, -1));
+    lua_pop(r->L, 1);
+    return 0;
+}
+
+/* Drop the snapshot and anything a handler left behind. */
+static void lua_hook_end(LuaHookRun *r) { lua_settop(r->L, r->base); }
+
+/* Event names, indexed by hook id. Used for error reporting. */
+static const char *const lua_hook_names[HOOK_COUNT] = {
+    [HOOK_CLIENT_MAP]     = "on_client_map",
+    [HOOK_CLIENT_UNMAP]   = "on_client_unmap",
+    [HOOK_CLIENT_DESTROY] = "on_client_destroy",
+    [HOOK_FOCUS_CHANGE]   = "on_focus_change",
+    [HOOK_STATUS_CHANGE]  = "on_status_change",
+    [HOOK_ON_RULE]        = "on_rule",
+    [HOOK_CONFIG_RELOAD]  = "on_config_reload",
+    [HOOK_BEFORE_RELOAD]  = "on_before_reload",
+    [HOOK_TAG_VIEW]       = "on_tag_view",
+};
 
 /* Fire a hook that takes a single Client* argument (or nil).
  * Reentrancy guard: if we're already inside a hook, skip to prevent
- * infinite recursion (e.g., Lua hook calls mango.focus() → focusclient()
- * → lua_fire_focus_hook() → Lua hook calls mango.focus() → ...). */
+ * infinite recursion (e.g., Lua hook calls mango.focus() -> focusclient()
+ * -> lua_fire_focus_hook() -> Lua hook calls mango.focus() -> ...). */
 static void lua_fire_hook(int hook_id, Client *c) {
+    LuaHookRun r;
     if (!L || lua_in_hook) return;
     if (hook_id < 0 || hook_id >= HOOK_COUNT) return;
-    if (lua_hook_refs[hook_id] == LUA_NOREF) return;
+    if (!lua_hook_begin(&r, L, hook_id, lua_hook_names[hook_id])) return;
 
     lua_in_hook = 1;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[hook_id]);
-    if (c)
-        lua_push_client(L, c);
-    else
-        lua_pushnil(L);
-
-    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-        fprintf(stderr, "[lua] hook[%d] error: %s\n", hook_id,
-                lua_tostring(L, -1));
-        lua_pop(L, 1);
+    while (lua_hook_next(&r)) {
+        if (c)
+            lua_push_client(L, c);
+        else
+            lua_pushnil(L);
+        lua_hook_call(&r, 1, 0);
     }
     lua_in_hook = 0;
+    lua_hook_end(&r);
 }
 
 /* Fire the focus change hook: passes (new_client, old_client). */
 static void lua_fire_focus_hook(Client *new_c, Client *old_c) {
+    LuaHookRun r;
     if (!L || lua_in_hook) return;
-    if (lua_hook_refs[HOOK_FOCUS_CHANGE] == LUA_NOREF) return;
+    if (!lua_hook_begin(&r, L, HOOK_FOCUS_CHANGE, "on_focus_change")) return;
 
     lua_in_hook = 1;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_FOCUS_CHANGE]);
-    lua_push_client(L, new_c); /* may push nil */
-    lua_push_client(L, old_c); /* may push nil */
-
-    if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
-        fprintf(stderr, "[lua] on_focus_change error: %s\n",
-                lua_tostring(L, -1));
-        lua_pop(L, 1);
+    while (lua_hook_next(&r)) {
+        lua_push_client(L, new_c); /* may push nil */
+        lua_push_client(L, old_c); /* may push nil */
+        lua_hook_call(&r, 2, 0);
     }
     lua_in_hook = 0;
+    lua_hook_end(&r);
 }
 
 /* Fire the destroy hook: passes (app_id, title, pid) strings/int since the
  * Client* is about to be freed. Caller must capture these before free(c). */
 static void lua_fire_destroy_hook(const char *appid, const char *title,
                                    pid_t pid) {
+    LuaHookRun r;
     if (!L || lua_in_hook) return;
-    if (lua_hook_refs[HOOK_CLIENT_DESTROY] == LUA_NOREF) return;
+    if (!lua_hook_begin(&r, L, HOOK_CLIENT_DESTROY, "on_client_destroy"))
+        return;
 
     lua_in_hook = 1;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_CLIENT_DESTROY]);
-    lua_pushstring(L, appid ? appid : "");
-    lua_pushstring(L, title ? title : "");
-    lua_pushinteger(L, (lua_Integer)pid);
-
-    if (lua_pcall(L, 3, 0, 0) != LUA_OK) {
-        fprintf(stderr, "[lua] on_client_destroy error: %s\n",
-                lua_tostring(L, -1));
-        lua_pop(L, 1);
+    while (lua_hook_next(&r)) {
+        lua_pushstring(L, appid ? appid : "");
+        lua_pushstring(L, title ? title : "");
+        lua_pushinteger(L, (lua_Integer)pid);
+        lua_hook_call(&r, 3, 0);
     }
     lua_in_hook = 0;
+    lua_hook_end(&r);
 }
 
 /* Fire the status change hook (no arguments). */
 static void lua_fire_hook_status(void) {
+    LuaHookRun r;
     if (!L || lua_in_hook) return;
-    if (lua_hook_refs[HOOK_STATUS_CHANGE] == LUA_NOREF) return;
+    if (!lua_hook_begin(&r, L, HOOK_STATUS_CHANGE, "on_status_change")) return;
 
     lua_in_hook = 1;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_STATUS_CHANGE]);
-    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        fprintf(stderr, "[lua] on_status_change error: %s\n",
-                lua_tostring(L, -1));
-        lua_pop(L, 1);
-    }
+    while (lua_hook_next(&r))
+        lua_hook_call(&r, 0, 0);
     lua_in_hook = 0;
+    lua_hook_end(&r);
 }
 
 /* Fire the tag view hook: passes (monitor_table, new_tags, old_tags).
@@ -1357,22 +1562,20 @@ static void lua_fire_hook_status(void) {
  * calls view_tag/set_tags from recursing back into itself. */
 static void lua_fire_tag_view_hook(Monitor *m, uint32_t new_tags,
                                     uint32_t old_tags) {
+    LuaHookRun r;
     if (!L || lua_in_hook) return;
-    if (lua_hook_refs[HOOK_TAG_VIEW] == LUA_NOREF) return;
     if (!m) return;
+    if (!lua_hook_begin(&r, L, HOOK_TAG_VIEW, "on_tag_view")) return;
 
     lua_in_hook = 1;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_TAG_VIEW]);
-    lua_push_monitor(L, m);
-    lua_pushinteger(L, (lua_Integer)new_tags);
-    lua_pushinteger(L, (lua_Integer)old_tags);
-
-    if (lua_pcall(L, 3, 0, 0) != LUA_OK) {
-        fprintf(stderr, "[lua] on_tag_view error: %s\n",
-                lua_tostring(L, -1));
-        lua_pop(L, 1);
+    while (lua_hook_next(&r)) {
+        lua_push_monitor(L, m);
+        lua_pushinteger(L, (lua_Integer)new_tags);
+        lua_pushinteger(L, (lua_Integer)old_tags);
+        lua_hook_call(&r, 3, 0);
     }
     lua_in_hook = 0;
+    lua_hook_end(&r);
 }
 
 /* -------------------------------------------------------------------------
@@ -1460,38 +1663,93 @@ static Monitor *lua_find_monitor(const char *name) {
  *   noblur            bool   → c->noblur
  *   nofocus           bool   → c->nofocus
  *
+ * With several handlers registered, every handler runs and may return an
+ * override table or nil. The tables are merged field by field into one result,
+ * a later handler's field winning, and the merged result is applied once — so
+ * there is still exactly one setmon() and one arrange() no matter how many
+ * handlers there are. `geom` and `float_geom` are replaced whole rather than
+ * deep-merged: a shallow key copy gives that for free, and a partial geometry
+ * from a later handler is meant to stand alone, not to inherit half of an
+ * earlier one.
+ *
  * NOT guarded by lua_in_hook — applyrules fires once per map, not re-entrant.
  * Re-fire from updatetitle/updateappid is expected; idempotency is the
  * Lua rule DSL's responsibility (see assets/util/rules.lua).
  * ---------------------------------------------------------------------- */
+
+/* Shallow-copy every key of the table at `src` over the table at `dst`, both
+ * absolute stack indices. Later calls overwrite earlier keys, which is the
+ * "later handler wins" rule; copying values by reference is what replaces
+ * geom / float_geom whole instead of deep-merging them. */
+static void lua_table_merge_into(lua_State *LL, int dst, int src) {
+    lua_pushnil(LL);
+    while (lua_next(LL, src)) {
+        /* stack: key, value */
+        lua_pushvalue(LL, -2); /* key */
+        lua_pushvalue(LL, -2); /* value */
+        lua_rawset(LL, dst);
+        lua_pop(LL, 1); /* drop value, leave key for lua_next */
+    }
+}
+
+/* Read {x,y,w,h} from the table at the top of the stack into a wlr_box,
+ * defaulting each missing field to the box's current value. */
+static void lua_read_box(lua_State *LL, struct wlr_box *box) {
+    lua_getfield(LL, -1, "x");
+    int bx = (int)luaL_optinteger(LL, -1, box->x);
+    lua_pop(LL, 1);
+    lua_getfield(LL, -1, "y");
+    int by = (int)luaL_optinteger(LL, -1, box->y);
+    lua_pop(LL, 1);
+    lua_getfield(LL, -1, "w");
+    int bw = (int)luaL_optinteger(LL, -1, box->width);
+    lua_pop(LL, 1);
+    lua_getfield(LL, -1, "h");
+    int bh = (int)luaL_optinteger(LL, -1, box->height);
+    lua_pop(LL, 1);
+    box->x      = bx;
+    box->y      = by;
+    box->width  = bw;
+    box->height = bh;
+}
+
 static void lua_fire_rule_hook(Client *c) {
+    LuaHookRun r;
     if (!L) return;
-    if (lua_hook_refs[HOOK_ON_RULE] == LUA_NOREF) return;
+    if (!lua_hook_begin(&r, L, HOOK_ON_RULE, "on_rule")) return;
 
-    lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_ON_RULE]);
-    lua_push_client(L, c);
+    /* Accumulator for the merged overrides. It sits above the snapshot, so
+     * lua_hook_next's base+index arithmetic is unaffected, and lua_hook_end
+     * discards it with everything else. */
+    lua_newtable(L);
+    int merged = lua_gettop(L);
+    int any    = 0;
 
-    /* Call with 1 argument, expect up to 1 return value */
-    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
-        fprintf(stderr, "[lua] on_rule error: %s\n", lua_tostring(L, -1));
-        lua_pop(L, 1);
+    while (lua_hook_next(&r)) {
+        lua_push_client(L, c);
+        if (!lua_hook_call(&r, 1, 1)) continue; /* error already reported */
+        if (lua_istable(L, -1)) {
+            lua_table_merge_into(L, merged, lua_gettop(L));
+            any = 1;
+        }
+        lua_pop(L, 1); /* the handler's return value */
+    }
+
+    if (!any) {
+        lua_hook_end(&r);
         return;
     }
 
-    /* If the callback returned nil or nothing, we're done */
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        return;
-    }
+    /* Apply the merged table once. Field order matters in one place:
+     * is_floating is read before float_geom, because float_geom is only
+     * honoured for a floating client. */
 
-    /* Read optional override fields from the returned table */
-
-    lua_getfield(L, -1, "is_floating");
+    lua_getfield(L, merged, "is_floating");
     if (lua_isboolean(L, -1))
         c->isfloating = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "tags");
+    lua_getfield(L, merged, "tags");
     if (lua_type(L, -1) == LUA_TNUMBER) {
         uint32_t new_tags = (uint32_t)lua_tointeger(L, -1);
         if (new_tags)
@@ -1499,7 +1757,7 @@ static void lua_fire_rule_hook(Client *c) {
     }
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "monitor");
+    lua_getfield(L, merged, "monitor");
     if (lua_isstring(L, -1)) {
         const char *mon_name = lua_tostring(L, -1);
         /* Persist so fullscreennotify() can honor a later request_fullscreen. */
@@ -1513,84 +1771,52 @@ static void lua_fire_rule_hook(Client *c) {
     }
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "geom");
-    if (lua_istable(L, -1)) {
-        lua_getfield(L, -1, "x");
-        int gx = (int)luaL_optinteger(L, -1, c->geom.x);
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "y");
-        int gy = (int)luaL_optinteger(L, -1, c->geom.y);
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "w");
-        int gw = (int)luaL_optinteger(L, -1, c->geom.width);
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "h");
-        int gh = (int)luaL_optinteger(L, -1, c->geom.height);
-        lua_pop(L, 1);
-        c->geom.x = gx;
-        c->geom.y = gy;
-        c->geom.width = gw;
-        c->geom.height = gh;
-    }
+    lua_getfield(L, merged, "geom");
+    if (lua_istable(L, -1))
+        lua_read_box(L, &c->geom);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "float_geom");
-    if (lua_istable(L, -1) && c->isfloating) {
-        lua_getfield(L, -1, "x");
-        int fx = (int)luaL_optinteger(L, -1, c->float_geom.x);
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "y");
-        int fy = (int)luaL_optinteger(L, -1, c->float_geom.y);
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "w");
-        int fw = (int)luaL_optinteger(L, -1, c->float_geom.width);
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "h");
-        int fh = (int)luaL_optinteger(L, -1, c->float_geom.height);
-        lua_pop(L, 1);
-        c->float_geom.x = fx;
-        c->float_geom.y = fy;
-        c->float_geom.width = fw;
-        c->float_geom.height = fh;
-    }
+    lua_getfield(L, merged, "float_geom");
+    if (lua_istable(L, -1) && c->isfloating)
+        lua_read_box(L, &c->float_geom);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "is_fullscreen");
+    lua_getfield(L, merged, "is_fullscreen");
     if (lua_isboolean(L, -1))
         c->isfullscreen = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "is_overlay");
+    lua_getfield(L, merged, "is_overlay");
     if (lua_isboolean(L, -1))
         c->isoverlay = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "is_global");
+    lua_getfield(L, merged, "is_global");
     if (lua_isboolean(L, -1))
         c->isglobal = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "focused_opacity");
+    lua_getfield(L, merged, "focused_opacity");
     if (lua_type(L, -1) == LUA_TNUMBER)
         c->focused_opacity = (float)lua_tonumber(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "unfocused_opacity");
+    lua_getfield(L, merged, "unfocused_opacity");
     if (lua_type(L, -1) == LUA_TNUMBER)
         c->unfocused_opacity = (float)lua_tonumber(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "noblur");
+    lua_getfield(L, merged, "noblur");
     if (lua_isboolean(L, -1))
         c->noblur = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    lua_getfield(L, -1, "nofocus");
+    lua_getfield(L, merged, "nofocus");
     if (lua_isboolean(L, -1))
         c->nofocus = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    lua_pop(L, 1); /* pop the override table */
+    lua_hook_end(&r); /* drops the merged table and the snapshot */
 
     /* Single arrange() after all mutations. setmon() above may have arranged
      * already — an extra arrange on the same monitor is cheap and simplifies
@@ -1610,12 +1836,10 @@ static void lua_fire_rule_hook(Client *c) {
 static void lua_clear_all_registrations(void) {
     if (!L) return;
 
-    for (int i = 0; i < HOOK_COUNT; i++) {
-        if (lua_hook_refs[i] != LUA_NOREF) {
-            luaL_unref(L, LUA_REGISTRYINDEX, lua_hook_refs[i]);
-            lua_hook_refs[i] = LUA_NOREF;
-        }
-    }
+    for (int h = 0; h < HOOK_COUNT; h++)
+        for (int i = 0; i < lua_hook_used[h]; i++)
+            luaL_unref(L, LUA_REGISTRYINDEX, lua_hook_refs[h][i].lua_ref);
+    lua_hook_slots_clear();
     for (int i = 0; i < lua_keybind_count; i++) {
         if (lua_keybinds[i].lua_ref != LUA_NOREF) {
             luaL_unref(L, LUA_REGISTRYINDEX, lua_keybinds[i].lua_ref);
@@ -1715,15 +1939,18 @@ static int lua_load_init_script(void) {
      * on success we tear the snapshot down against the OLD state before
      * closing it (timer event sources must be removed explicitly — they
      * live in the wl_event_loop, not the Lua state). */
-    int        saved_hook_refs[HOOK_COUNT];
+    LuaHookSlot saved_hook_refs[HOOK_COUNT][LUA_HOOK_SLOTS];
+    int         saved_hook_used[HOOK_COUNT];
     LuaKeybind saved_keybinds[LUA_KEYBIND_MAX];
     int        saved_keybind_count = lua_keybind_count;
     LuaTimer   saved_timers[LUA_TIMER_MAX];
     memcpy(saved_hook_refs, lua_hook_refs, sizeof(saved_hook_refs));
+    memcpy(saved_hook_used, lua_hook_used, sizeof(saved_hook_used));
     memcpy(saved_keybinds, lua_keybinds, sizeof(saved_keybinds));
     memcpy(saved_timers, lua_timers, sizeof(saved_timers));
-    for (int i = 0; i < HOOK_COUNT; i++)
-        lua_hook_refs[i] = LUA_NOREF;
+    /* Empties every row but leaves lua_hook_seq climbing, so a handle the old
+     * init.lua handed out cannot match anything the new one registers. */
+    lua_hook_slots_clear();
     memset(lua_keybinds, 0, sizeof(lua_keybinds));
     lua_keybind_count = 0;
     memset(lua_timers, 0, sizeof(lua_timers));
@@ -1739,9 +1966,10 @@ static int lua_load_init_script(void) {
         /* Discard anything the partial init.lua registered (its refs are
          * against L_new), remove timer sources it created, then restore
          * the old registrations. */
-        for (int i = 0; i < HOOK_COUNT; i++)
-            if (lua_hook_refs[i] != LUA_NOREF)
-                luaL_unref(L_new, LUA_REGISTRYINDEX, lua_hook_refs[i]);
+        for (int h = 0; h < HOOK_COUNT; h++)
+            for (int i = 0; i < lua_hook_used[h]; i++)
+                luaL_unref(L_new, LUA_REGISTRYINDEX,
+                           lua_hook_refs[h][i].lua_ref);
         for (int i = 0; i < lua_keybind_count; i++)
             if (lua_keybinds[i].lua_ref != LUA_NOREF)
                 luaL_unref(L_new, LUA_REGISTRYINDEX, lua_keybinds[i].lua_ref);
@@ -1754,6 +1982,7 @@ static int lua_load_init_script(void) {
         }
         lua_close(L_new);
         memcpy(lua_hook_refs, saved_hook_refs, sizeof(lua_hook_refs));
+        memcpy(lua_hook_used, saved_hook_used, sizeof(lua_hook_used));
         memcpy(lua_keybinds, saved_keybinds, sizeof(lua_keybinds));
         lua_keybind_count = saved_keybind_count;
         memcpy(lua_timers, saved_timers, sizeof(lua_timers));
@@ -1763,9 +1992,10 @@ static int lua_load_init_script(void) {
     /* Success — tear down the OLD registrations against the old state,
      * close it, and adopt the new one. */
     if (L) {
-        for (int i = 0; i < HOOK_COUNT; i++)
-            if (saved_hook_refs[i] != LUA_NOREF)
-                luaL_unref(L, LUA_REGISTRYINDEX, saved_hook_refs[i]);
+        for (int h = 0; h < HOOK_COUNT; h++)
+            for (int i = 0; i < saved_hook_used[h]; i++)
+                luaL_unref(L, LUA_REGISTRYINDEX,
+                           saved_hook_refs[h][i].lua_ref);
         for (int i = 0; i < saved_keybind_count; i++)
             if (saved_keybinds[i].lua_ref != LUA_NOREF)
                 luaL_unref(L, LUA_REGISTRYINDEX, saved_keybinds[i].lua_ref);
@@ -1800,15 +2030,13 @@ void lua_fire_config_reload_hook(void) {
      * the before-reload handler has still already run. That's fine — on the
      * next successful reload it fires again. Synchronous cleanup only;
      * timers scheduled here will be discarded when the state closes. */
-    if (lua_hook_refs[HOOK_BEFORE_RELOAD] != LUA_NOREF) {
+    LuaHookRun before;
+    if (lua_hook_begin(&before, L, HOOK_BEFORE_RELOAD, "on_before_reload")) {
         lua_in_hook = 1;
-        lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_BEFORE_RELOAD]);
-        if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-            fprintf(stderr, "[lua] on_before_reload error: %s\n",
-                    lua_tostring(L, -1));
-            lua_pop(L, 1);
-        }
+        while (lua_hook_next(&before))
+            lua_hook_call(&before, 0, 0);
         lua_in_hook = 0;
+        lua_hook_end(&before);
     }
 
     /* Attempt reload into fresh state.
@@ -1820,15 +2048,13 @@ void lua_fire_config_reload_hook(void) {
     }
 
     /* Success — fire on_config_reload hook in the new state if registered */
-    if (lua_hook_refs[HOOK_CONFIG_RELOAD] != LUA_NOREF) {
+    LuaHookRun after;
+    if (lua_hook_begin(&after, L, HOOK_CONFIG_RELOAD, "on_config_reload")) {
         lua_in_hook = 1;
-        lua_rawgeti(L, LUA_REGISTRYINDEX, lua_hook_refs[HOOK_CONFIG_RELOAD]);
-        if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-            fprintf(stderr, "[lua] on_config_reload error: %s\n",
-                    lua_tostring(L, -1));
-            lua_pop(L, 1);
-        }
+        while (lua_hook_next(&after))
+            lua_hook_call(&after, 0, 0);
         lua_in_hook = 0;
+        lua_hook_end(&after);
     }
 }
 
@@ -2133,6 +2359,7 @@ static const luaL_Reg lua_mango_api[] = {
     {"view_tag",          lua_api_view_tag},
     {"get_active_monitor",lua_api_get_active_monitor},
     {"on",                lua_api_on},
+    {"off",               lua_api_off},
     {"bind",              lua_api_bind},
     {"timer",               lua_api_timer},
     {"timer_cancel",         lua_api_timer_cancel},
@@ -2169,8 +2396,8 @@ static void lua_register_mango_api(lua_State *LL) {
 static void lua_plugin_init(void) {
     /* Zero out handle table and registration arrays */
     memset(lua_handle_table, 0, sizeof(lua_handle_table));
-    for (int i = 0; i < HOOK_COUNT; i++)
-        lua_hook_refs[i] = LUA_NOREF;
+    memset(lua_hook_seq, 0, sizeof(lua_hook_seq));
+    lua_hook_slots_clear();
     for (int i = 0; i < LUA_KEYBIND_MAX; i++)
         lua_keybinds[i].lua_ref = LUA_NOREF;
     for (int i = 0; i < LUA_TIMER_MAX; i++)
