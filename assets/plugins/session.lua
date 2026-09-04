@@ -374,6 +374,24 @@ local restore_spawned_pids = {} -- spawned_pid → pending_index (for PID matchi
 local restore_matched_handles = {} -- handle → true (skip re-fires from updatetitle/appid)
 local restore_by_handle = {}    -- handle → pending entry (outcome verification)
 local restore_hook_active = false
+-- Handles returned by mango.on for the two restore hooks. mango.on appends, so
+-- these have to be released with mango.off; re-registering does not replace.
+local restore_rule_handle = nil
+local restore_map_handle = nil
+
+-- Release the restore hooks if they are registered. Idempotent: mango.off on a
+-- stale handle returns false and removes nothing, and a second call is a no-op
+-- because the handles are cleared here.
+local function restore_hooks_release()
+    if restore_rule_handle then
+        mango.off(restore_rule_handle)
+        restore_rule_handle = nil
+    end
+    if restore_map_handle then
+        mango.off(restore_map_handle)
+        restore_map_handle = nil
+    end
+end
 
 -- Walk the client's PID ancestry to find a match against a spawned PID.
 -- spawn_with_pid returns the direct child PID which becomes the app after exec.
@@ -604,10 +622,13 @@ local function restore_session()
         end
     end
 
-    -- Activate hooks BEFORE spawning anything
+    -- Activate hooks BEFORE spawning anything. Release first: a second restore
+    -- before the first one's timeout would otherwise stack a duplicate pair of
+    -- handlers, because mango.on appends.
+    restore_hooks_release()
     restore_hook_active = true
-    mango.on("on_rule", on_restore_rule)
-    mango.on("on_client_map", on_restore_map)
+    restore_rule_handle = mango.on("on_rule", on_restore_rule)
+    restore_map_handle = mango.on("on_client_map", on_restore_map)
 
     -- Pass 2: launch apps. Use spawn_pid for non-session-managed apps
     -- to enable PID-based matching.
@@ -667,9 +688,10 @@ local function restore_session()
         else
             mango.log("restore done — " .. unmatched .. " windows unmatched")
         end
-        -- Clear hooks
-        mango.on("on_rule", function(_) return nil end)
-        mango.on("on_client_map", function(_) end)
+        -- Clear hooks. This used to re-register no-op handlers, which was the
+        -- old way to unregister; mango.on now appends, so that idiom would
+        -- leave the real handlers running and add two permanent no-ops.
+        restore_hooks_release()
         restore_pending = {}
         restore_spawned_pids = {}
         restore_matched_handles = {}
