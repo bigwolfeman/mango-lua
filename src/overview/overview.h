@@ -201,6 +201,15 @@ void overview_backup_surface(Client *c) {
 	if (c->jump_label_node && c->jump_label_node->scene_buffer->node.enabled)
 		wlr_scene_node_raise_to_top(&c->jump_label_node->scene_buffer->node);
 
+	/* Same reason: wlr_scene_tree_create appends, so ov_card_tree lands above
+	 * every existing child of c->scene, deco_above included, and the card then
+	 * covers an above-layer decoration entirely. Measured before this line
+	 * existed: `observed above: count=0 box=none` while deco_below still drew.
+	 * deco_below is deliberately left where it is — it belongs under the
+	 * content, so the card covering it is correct. */
+	if (c->deco_above)
+		wlr_scene_node_raise_to_top(&c->deco_above->node);
+
 	overview_layout_card(c);
 
 	// 喂一帧启动渲染循环（之后由 scene_surface 的 frame-done 驱动）

@@ -214,13 +214,27 @@ fi
 
 echo "== scenario 7: overview mode survives decorations =="
 # Overview replaces window content with a scaled card tree while the border and
-# the decorations stay on the client's own scene tree. This asserts the
-# compositor is still up and still reporting its clients; where the decoration
-# lands in overview is not asserted, and is listed as unverified.
+# the decorations stay on the client's own scene tree.
+#
+# The above-layer assertion is here because it caught a real defect.
+# wlr_scene_tree_create appends, so ov_card_tree lands above every existing
+# child of c->scene, deco_above included, and the card covered the decoration
+# completely: this scenario measured `count=0 box=none` for above while below
+# still drew. overview.h now raises deco_above the same way it already raised
+# the jump label. Asserting a non-zero count is what stops that regressing.
+#
+# below is deliberately not asserted to be visible: it belongs under the window
+# content, so the card covering it is correct behaviour, and its count is
+# printed as an observation only.
 if run overview --clients 2 --dispatch "toggleoverview,0"; then
     expect "still reporting clients" "$(grep -c . "$GEOM")" "2"
     echo "  observed below: $(measure "$SHOT" "$BELOW")"
-    echo "  observed above: $(measure "$SHOT" "$ABOVE")"
+    above_in_overview="$(measure "$SHOT" "$ABOVE")"
+    case "$above_in_overview" in
+        count=0*|count=none*)
+            echo "  FAIL above draws in overview: $above_in_overview" >&2; rc=1 ;;
+        *) echo "  PASS above draws in overview: $above_in_overview" ;;
+    esac
 fi
 
 if [ "$rc" = 0 ]; then
