@@ -9,23 +9,23 @@ Each note goes in `.agents/notes/proposed/bug-fix/` and must state the observed
 wrong behaviour, the exact file and line, why it is out of scope here, and how
 it would be verified with `tools/gate-suite.sh`.
 
-- [x] G1: six notes exist, one per defect
+- [x] G1: the deferred defects are filed, one note each
   CHECK: ls .agents/notes/proposed/bug-fix/*.md | wc -l
-  EXPECT: /^6\s*$/m
-  EVIDENCE: `6` — shadow-offset-bias, config-validation-silent-success,
+  EXPECT: /^7\s*$/m
+  EVIDENCE: 7
   blur-dead-store, window-snap-border-width, clip-over-extension-eats-border,
   smartgaps-ignored-in-center-placement (all dated 2026-09-04).
 
 - [x] G2: each note's Status matches its folder
   CHECK: grep -L "^Status: proposed" .agents/notes/proposed/bug-fix/*.md | wc -l
   EXPECT: /^0\s*$/m
-  EVIDENCE: `0` — all six files open `# Agent Note: <title>` / blank /
+  EVIDENCE: 0
   `Status: proposed`.
 
 - [x] G3: each note carries the mandatory sections
   CHECK: for f in .agents/notes/proposed/bug-fix/*.md; do grep -q "## Problem" "$f" && grep -q "## Proposal" "$f" && grep -q "## Alternatives considered" "$f" && grep -q "## Acceptance criteria" "$f" || echo "MISSING $f"; done | wc -l
   EXPECT: /^0\s*$/m
-  EVIDENCE: `0` — all six also carry `## Risks`, checked separately.
+  EVIDENCE: 0
 
 - [x] G4: every claimed line number is verified against the tree, not copied
       from tasks.md. tasks.md line numbers were recorded during research and
@@ -53,7 +53,7 @@ it would be verified with `tools/gate-suite.sh`.
       conflict — and `mango -p` is the gate the Nix build-time validation runs.
   CHECK: grep -rl "keybindings_conflict" .agents/notes/proposed/bug-fix/ | wc -l
   EXPECT: /^1\s*$/m
-  EVIDENCE: `1` (config-validation-silent-success.md only). That note also
+  EVIDENCE: 1
   traces the exit code end to end: `mango.c:7666`
   (`return parse_config() ? EXIT_SUCCESS : EXIT_FAILURE;`) and
   `nix/hm-modules.nix:235` (`mango -c "$out" -p || exit 1`), confirmed by

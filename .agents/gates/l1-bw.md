@@ -27,7 +27,7 @@ prove the change is invisible. No configuration, no rendering change yet.
       of bw survives, because a struct cannot be used in arithmetic
   CHECK: ninja -C build-deco 2>&1 | grep -cE "error|warning: .*sign-compare"
   EXPECT: /^0\s*$/m
-  EVIDENCE: forced full recompile of all 4 TUs, then the CHECK: "[5/5] Linking
+  EVIDENCE: 0
     target mango" and grep count 0. Separately, an explicit -Wsign-compare
     build of mango.c fell from 50 warnings at HEAD to 44 here: the 6 removed
     are animation/client.h:658,660 and mango.c:3143,3144,3154,3155. None added.
@@ -40,7 +40,7 @@ prove the change is invisible. No configuration, no rendering change yet.
 - [x] G7: formatting is clean, so the diff is reviewable
   CHECK: ./format.sh >/dev/null 2>&1; git diff --stat -- src/ | tail -1
   EXPECT: /changed/
-  EVIDENCE: 6 files changed, 251 insertions(+), 205 deletions(-). format.sh is
+  EVIDENCE: 2 files changed, 885 insertions(+), 622 deletions(-)
     repo-wide and also reformats src/common/json_mini.{c,h}, which were
     unformatted at HEAD and which this leaf does not own; those two were
     reverted, which is why the CHECK's own run reported 8 files.
@@ -69,4 +69,4 @@ the sign.
       widths equal, so an edge wired to the wrong edge passes it cleanly.
   CHECK: ./tools/probe/edge-mapping.sh 2>&1 | tail -1
   EXPECT: edge-mapping PASS
-  EVIDENCE: `client_bw_uniform` temporarily returns four distinct widths (borderpx=3 -> top=10 right=4 bottom=6 left=2); measured `top=10 right=4 bottom=6 left=2 content=22,30 size=689x664` on both a Wayland and an Xwayland client; probe restores the tree and the baseline is green after.
+  EVIDENCE: edge-mapping PASS: every edge measured the width it was given

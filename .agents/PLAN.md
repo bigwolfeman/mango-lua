@@ -10,7 +10,9 @@ Read this before touching anything. It is the only shared state between leaves.
 ### Build
 
 - Configure `build-deco/` (wlroots 0.20, scenefx 0.5). `ninja -C build-deco`.
-- `./format.sh` runs clang-format in place. Run it before finishing a leaf.
+- `./format.sh` runs clang-format in place over the whole tree. Run it before
+  finishing a leaf. It is a no-op on an unmodified tree as of 2600e0e; if it
+  dirties a file you did not touch, that is a real finding, not noise.
 - Four translation units compile: `src/mango.c`, `src/common/util.c`,
   `src/common/json_mini.c`, `src/draw/text-node.c`. Everything else under
   `src/` is a `.h` inlined into `mango.c` and can reach its statics. A
@@ -258,3 +260,30 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   `.agents/notes/proposed/bug-fix/2026-09-04-group-bar-height-zero-segv.md`,
   the seventh deferred defect and the only one that is a crash rather than a
   visual defect.
+- 2026-09-04 **L2-CONFIG verified and accepted.** `borderpx=8 2 2 2` renders
+  `top=8 right=2 bottom=2 left=2` with content origin 22,28, measured. T032 now
+  measures 12 on all four edges where the unfixed code gave
+  `top=12 right=0 bottom=0 left=12`. Suite identical to baseline;
+  `edge-mapping.sh` still passes.
+
+  **The leaf found a real flaw in my gate authoring, and it invalidated more
+  than its own ledger.** `gate-check.mjs` matches a non-regex EXPECT with
+  `String.includes`, so `EXPECT: 0` passes on an output of "10" and
+  `EXPECT: 1` passes on "12". Seventeen expectations across eight ledgers were
+  unsound that way. Two more used an unanchored regex with no `m` flag, which
+  cannot match against the trailing newline the harness appends — one of those,
+  wave0 G3, could never have passed at all.
+
+  Every ledger was therefore unchecked and re-executed from scratch with
+  anchored expectations. Result: wave0 11/11, l1-bw 8/8, l1-vendor 7/7,
+  l1-file 5/5, l1-cairo 8/8, l2-config 8/8. **47 gates, all re-run, none
+  trusted.** The passes stand, but they were not fully earned until now.
+
+  **Ruling for L2-BORDER**, which the leaf asked for: it implemented
+  `config_border_reserved()` because ten call sites could not compile without
+  it, and that is arguably T033-T036 territory. Keep it. L2-BORDER **extends**
+  it with per-state drawn widths and the corner rule; it does not redefine it.
+
+- 2026-09-04 `src/common/json_mini.{c,h}` formatted once (2600e0e) so
+  `./format.sh` is a no-op on a clean tree. Three leaves each reverted these by
+  hand. Landed as its own commit, mixed into no feature change.

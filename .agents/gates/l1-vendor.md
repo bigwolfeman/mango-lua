@@ -42,7 +42,7 @@ Scope: tasks.md T073-T075. Files and licensing only. No bindings, no wrapper.
 
 - [x] G5: the shape count is known and stated, not assumed to be 23
   CHECK: luajit -e "package.path='assets/vendor/awesome/?.lua;'..package.path; local s=require('shape'); local n=0; for k,v in pairs(s) do if type(v)=='function' then n=n+1 end end; print(n)"
-  EXPECT: /^[0-9]+$/
+  EXPECT: /^[0-9]+\s*$/m
   EVIDENCE: 23
   $ luajit -e "...print(n)"
   23
