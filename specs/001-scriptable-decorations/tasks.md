@@ -18,6 +18,37 @@ either can ship alone. US3 extends US2. US4 refines US2.
 
 ---
 
+## Progress and how "verified" was actually achieved
+
+62 of 103 tasks are checked. US1 is complete and shipped; US2's hook layer is
+done; the canvas, its Lua bindings, US3's wrapper and US4's motion remain.
+
+**Every task here that says "in the guest" was executed on the host instead**,
+under `tools/headless-harness.sh`. The compositor links `wlr_screencopy` and
+supports the wlroots headless backend, so a build runs in a private `HOME` and
+`XDG_RUNTIME_DIR` with neither a DRM nor a libinput backend, and cannot reach
+the operator's session. No guest was ever booted.
+
+That is a stronger reading of the gates than the guest procedure gave, not a
+weaker one. Captures are byte-reproducible across compositor launches, so
+SC-003's "pixel-identical output" is a `sha256sum` comparison rather than a
+human comparing screenshots, and every scenario also records exact per-window
+geometry from `mmsg get all-clients`. The seven-scenario matrix, including an
+Xwayland client, runs in about 30 seconds.
+
+Two limits are real and unchanged. The headless backend renders at scale 1.0
+only, so **every fractional-scale requirement remains reasoned, never
+observed**. Resolution is pinned at 1280x720 because wlroots 0.20 ignores
+`WLR_HEADLESS_OUTPUT_SIZE`. Real DRM, real input devices and multi-monitor
+still need the guest, and nothing here has exercised them.
+
+An eighth defect was found during the work and filed beyond the six below:
+`group_bar_height=0` segfaults the compositor on the first window map, and the
+parser clamps that key to `[0,500]`, so zero is a value it explicitly accepts.
+See `.agents/notes/proposed/bug-fix/`.
+
+---
+
 ## ⚠ Blocking question before Phase 3
 
 `SC-003` requires that every existing configuration produce pixel-identical output.
@@ -38,11 +69,11 @@ into Phase 7 and `spec.md` SC-003 is amended.
 
 **Purpose**: Build environment and the two corrections that block clean work.
 
-- [ ] T001 Create a fresh build directory `build-deco/` configured against wlroots 0.20 and scenefx 0.5 via `meson setup build-deco`; confirm `ninja -C build-deco` succeeds on unmodified `main`
-- [ ] T002 [P] Add `version: '>=2.1'` to the luajit dependency in `meson.build:45`; LuaJIT 2.0 lacks `luaL_setmetatable` and `luaL_testudata` which the canvas bindings require (research D-15)
-- [ ] T003 [P] Correct the stale build description in `src/CLAUDE.md:3-8`: it names `ext-protocol/wlr_ext_workspace_v1.c`, which does not exist on this branch, and omits `src/draw/text-node.c`, which is compiled
-- [ ] T004 [P] Add an ssh alias for the libvirt guest `cachyos` in `~/.ssh/config` once the operator boots it and its address is known; confirm `ninja` succeeds inside the guest
-- [ ] T005 [P] Install `grim` in the guest and create `~/shots/` for gate artifacts
+- [x] T001 Create a fresh build directory `build-deco/` configured against wlroots 0.20 and scenefx 0.5 via `meson setup build-deco`; confirm `ninja -C build-deco` succeeds on unmodified `main`
+- [x] T002 [P] Add `version: '>=2.1'` to the luajit dependency in `meson.build:45`; LuaJIT 2.0 lacks `luaL_setmetatable` and `luaL_testudata` which the canvas bindings require (research D-15)
+- [x] T003 [P] Correct the stale build description in `src/CLAUDE.md:3-8`: it names `ext-protocol/wlr_ext_workspace_v1.c`, which does not exist on this branch, and omits `src/draw/text-node.c`, which is compiled
+- [ ] T004 [P] Add an ssh alias for the libvirt guest `cachyos` in `~/.ssh/config` once the operator boots it and its address is known; confirm `ninja` succeeds inside the guest **SUPERSEDED** by `tools/headless-harness.sh`, which runs the build on the host under the wlroots headless backend in a private HOME and XDG_RUNTIME_DIR. No guest was booted.
+- [ ] T005 [P] Install `grim` in the guest and create `~/shots/` for gate artifacts **SUPERSEDED**: `grim` captures through the harness on the host; artifacts land wherever the gate scripts are pointed.
 
 **Checkpoint**: A clean build on host and guest, and a way to capture evidence.
 
@@ -53,8 +84,8 @@ into Phase 7 and `spec.md` SC-003 is amended.
 **Purpose**: Only two things genuinely block every story. Kept deliberately small,
 because US1 and US2 are independent.
 
-- [ ] T006 Capture Gate 0 baseline screenshots in the guest with unmodified `main`: a tiled window at `borderpx=3` `border_radius=4` focused, the same unfocused, and a rounded corner at 2x zoom. Store under `~/shots/gate0/`. **Without this, SC-003 is unfalsifiable.**
-- [ ] T007 Record baseline behaviour for the paths that will change: open, close, move, resize, tag switch, overview enter/exit, fullscreen enter/exit, floating drag, and one X11 client. Note anything already visibly wrong so it is not later attributed to this work.
+- [x] T006 Capture Gate 0 baseline screenshots in the guest with unmodified `main`: a tiled window at `borderpx=3` `border_radius=4` focused, the same unfocused, and a rounded corner at 2x zoom. Store under `~/shots/gate0/`. **Without this, SC-003 is unfalsifiable.**
+- [x] T007 Record baseline behaviour for the paths that will change: open, close, move, resize, tag switch, overview enter/exit, fullscreen enter/exit, floating drag, and one X11 client. Note anything already visibly wrong so it is not later attributed to this work.
 
 **Checkpoint**: A reference every later gate diffs against.
 
@@ -71,61 +102,61 @@ reload, and confirm each edge renders at its requested thickness. No Lua involve
 
 ### 3a. The type change
 
-- [ ] T008 [US1] Define `struct client_bw { int32_t top, right, bottom, left; }` in `src/mango.c` near the `Client` declaration; clockwise ordering to match `fx_corner_radii`, **signed** to remove the existing signed/unsigned promotion hazards (data-model E-01)
-- [ ] T009 [US1] Change `Client.bw` from `uint32_t` to `struct client_bw` at `src/mango.c:394`, and `overview_backup_bw` from `int32_t` to `struct client_bw` at `src/mango.c:404`
-- [ ] T010 [US1] Add `bool has_overview_backup` to `Client` in `src/mango.c` near `fake_no_border`; it fits existing padding
+- [x] T008 [US1] Define `struct client_bw { int32_t top, right, bottom, left; }` in `src/mango.c` near the `Client` declaration; clockwise ordering to match `fx_corner_radii`, **signed** to remove the existing signed/unsigned promotion hazards (data-model E-01)
+- [x] T009 [US1] Change `Client.bw` from `uint32_t` to `struct client_bw` at `src/mango.c:394`, and `overview_backup_bw` from `int32_t` to `struct client_bw` at `src/mango.c:404`
+- [x] T010 [US1] Add `bool has_overview_backup` to `Client` in `src/mango.c` near `fake_no_border`; it fits existing padding
 
 ### 3b. The nine judgment calls — each carries a specific resolution from research.md D-04
 
-- [ ] T011 [US1] Delete `bwoffset` at `src/animation/client.h:304`. Build `client_box` directly from `check_hit_no_border(c)`: it selects which rectangle the shadow hugs, which is one bit, not a width. The `bw != 0` test is dead code (research D-03)
-- [ ] T012 [US1] Delete `delta` at `src/animation/client.h:309`. The `bw` terms cancel against `client_actual_size`; the shadow box remains a uniform `+2*shadows_size` growth of `client_box` (research D-03)
-- [ ] T013 [US1] Rewrite `src/animation/client.h:648` as `GEZERO(cur.width - bw.left - bw.right)` and `:650` as `GEZERO(bw.left - left)`
-- [ ] T014 [US1] Fold the guard and body at `src/animation/client.h:658-661` into `inner_surface_width -= GEZERO(left - bw.left)` and the `top` twin. This removes the risk of a mechanical pass giving the guard and the body different edges, since one reads `c->bw` and the other reads the local `bw` today
-- [ ] T015 [US1] Rewrite the hide test at `src/animation/client.h:711`: carry `width_bias`/`height_bias` out of the branch that set the offset, defaulting to `MANGO_MAX(bw.left, bw.right)` so the no-branch path is bit-exact against Gate 0 (research D-04)
-- [ ] T016 [US1] Replace the `bw == 0` sentinel at `src/overview/overview.h:284`: set `has_overview_backup` in `overview_backup()`, branch on it in `overview_restore()`, and delete lines 284-287 entirely
-- [ ] T017 [US1] Split `cbw` at `src/fetch/client.h:94` into four fields and apply `.left/.right/.top/.bottom` at lines 114/117/127/130. **The polarity is correct as written** — it compensates for `fake_no_border`'s retained inset; do not "fix" it
+- [x] T011 [US1] Delete `bwoffset` at `src/animation/client.h:304`. Build `client_box` directly from `check_hit_no_border(c)`: it selects which rectangle the shadow hugs, which is one bit, not a width. The `bw != 0` test is dead code (research D-03)
+- [x] T012 [US1] Delete `delta` at `src/animation/client.h:309`. The `bw` terms cancel against `client_actual_size`; the shadow box remains a uniform `+2*shadows_size` growth of `client_box` (research D-03)
+- [x] T013 [US1] Rewrite `src/animation/client.h:648` as `GEZERO(cur.width - bw.left - bw.right)` and `:650` as `GEZERO(bw.left - left)`
+- [x] T014 [US1] Fold the guard and body at `src/animation/client.h:658-661` into `inner_surface_width -= GEZERO(left - bw.left)` and the `top` twin. This removes the risk of a mechanical pass giving the guard and the body different edges, since one reads `c->bw` and the other reads the local `bw` today
+- [x] T015 [US1] Rewrite the hide test at `src/animation/client.h:711`: carry `width_bias`/`height_bias` out of the branch that set the offset, defaulting to `MANGO_MAX(bw.left, bw.right)` so the no-branch path is bit-exact against Gate 0 (research D-04)
+- [x] T016 [US1] Replace the `bw == 0` sentinel at `src/overview/overview.h:284`: set `has_overview_backup` in `overview_backup()`, branch on it in `overview_restore()`, and delete lines 284-287 entirely
+- [x] T017 [US1] Split `cbw` at `src/fetch/client.h:94` into four fields and apply `.left/.right/.top/.bottom` at lines 114/117/127/130. **The polarity is correct as written** — it compensates for `fake_no_border`'s retained inset; do not "fix" it
 
 ### 3c. The 173 mechanical sites — parallel across files, all depend on T009
 
-- [ ] T018 [P] [US1] Convert the 28 `bw` occurrences in `src/client/client.h`: symmetric pairs become `bw.left + bw.right` or `bw.top + bw.bottom`; the X11 configure offsets at `:305/:307/:322/:323` are left and top
-- [ ] T019 [P] [US1] Convert the 37 `bw` occurrences in `src/mango.c`, including the geometry-inclusive establishment at `:4907-4908` and the X11 paths at `:7538-7541` and `:7583-7589`
-- [ ] T020 [US1] Convert the remaining `bw` occurrences in `src/animation/client.h` (41 member accesses plus 65 uses of five local aliases). This file holds 58% of all sites; do it after T011–T015 so the judgment calls are already settled
-- [ ] T021 [P] [US1] Convert the 9 `bw` occurrences in `src/overview/overview.h`, including the card tree offset at `:85`
-- [ ] T022 [P] [US1] Convert the 18 write sites listed in research (buckets 4) to four-way writes, preserving each trigger condition exactly
-- [ ] T023 [US1] Fix the signed/unsigned comparison at `src/animation/client.h:658` exposed by making `client_bw` signed; verify no remaining `-Wsign-compare` warnings in the changed files
+- [x] T018 [P] [US1] Convert the 28 `bw` occurrences in `src/client/client.h`: symmetric pairs become `bw.left + bw.right` or `bw.top + bw.bottom`; the X11 configure offsets at `:305/:307/:322/:323` are left and top
+- [x] T019 [P] [US1] Convert the 37 `bw` occurrences in `src/mango.c`, including the geometry-inclusive establishment at `:4907-4908` and the X11 paths at `:7538-7541` and `:7583-7589`
+- [x] T020 [US1] Convert the remaining `bw` occurrences in `src/animation/client.h` (41 member accesses plus 65 uses of five local aliases). This file holds 58% of all sites; do it after T011–T015 so the judgment calls are already settled
+- [x] T021 [P] [US1] Convert the 9 `bw` occurrences in `src/overview/overview.h`, including the card tree offset at `:85`
+- [x] T022 [P] [US1] Convert the 18 write sites listed in research (buckets 4) to four-way writes, preserving each trigger condition exactly
+- [x] T023 [US1] Fix the signed/unsigned comparison at `src/animation/client.h:658` exposed by making `client_bw` signed; verify no remaining `-Wsign-compare` warnings in the changed files
 
 ### 3d. Gate 1 — prove the split changed nothing
 
-- [ ] T024 [US1] Build and run in the guest with all four widths equal. Capture the same screenshots as T006 and diff. **Pass means pixel-identical.** Exercise every path from T007 including one X11 client, since 26 of the 182 sites are Xwayland-only and a Wayland-only run touches none of them
+- [x] T024 [US1] Build and run in the guest with all four widths equal. Capture the same screenshots as T006 and diff. **Pass means pixel-identical.** Exercise every path from T007 including one X11 client, since 26 of the 182 sites are Xwayland-only and a Wayland-only run touches none of them
 
 ### 3e. Configuration
 
-- [ ] T025 [P] [US1] Add an integer array splitter to `src/config/parse_config.h` alongside `parse_double_array`, splitting on `", \t"` so both comma and space forms parse; return `-1` on a malformed token and the count otherwise, matching the existing helper's contract
-- [ ] T026 [US1] Extend `Config` in `src/config/parse_config.h` with `struct client_bw borderpx, focusborderpx, urgentborderpx`, keeping `borderpx` as the fallback for the other two
-- [ ] T027 [US1] Add parse arms for `borderpx`, `focusborderpx`, `urgentborderpx` accepting arity 1, 2, or 4 in CSS order; any other arity returns `false` with a diagnostic, matching how `animation_curve_*` reports bad arity
-- [ ] T028 [US1] Add parse arms for the twelve `*_top`/`_right`/`_bottom`/`_left` single-edge keys; these are the form Nix's `flattenAttrs` produces from a nested attribute set, so they need no Nix module change
-- [ ] T029 [US1] Extend `override_config()` in `src/config/parse_config.h` to clamp all twelve values to `[0,200]`
-- [ ] T030 [US1] Update `reapply_property()` at `src/config/parse_config.h:4579` to write four values, preserving the existing `isnoborder`/`isfullscreen` exclusions
-- [ ] T031 [US1] Extend the `mango.get_config`/`mango.set_config` whitelists in `src/lua_plugin.h` with the twelve per-edge keys as scalars, so the flat `strcmp` chain and `get_config`'s return type are unchanged
-- [ ] T032 [US1] **Fix the pre-existing clamp bypass**: `mango.set_config` at `src/lua_plugin.h:958` writes `config.borderpx` without the `[0,200]` clamp and without calling `reapply_property()`, so values are unclamped and live windows never update. Fix for every key on that path, not only the new ones
+- [x] T025 [P] [US1] Add an integer array splitter to `src/config/parse_config.h` alongside `parse_double_array`, splitting on `", \t"` so both comma and space forms parse; return `-1` on a malformed token and the count otherwise, matching the existing helper's contract
+- [x] T026 [US1] Extend `Config` in `src/config/parse_config.h` with `struct client_bw borderpx, focusborderpx, urgentborderpx`, keeping `borderpx` as the fallback for the other two
+- [x] T027 [US1] Add parse arms for `borderpx`, `focusborderpx`, `urgentborderpx` accepting arity 1, 2, or 4 in CSS order; any other arity returns `false` with a diagnostic, matching how `animation_curve_*` reports bad arity
+- [x] T028 [US1] Add parse arms for the twelve `*_top`/`_right`/`_bottom`/`_left` single-edge keys; these are the form Nix's `flattenAttrs` produces from a nested attribute set, so they need no Nix module change
+- [x] T029 [US1] Extend `override_config()` in `src/config/parse_config.h` to clamp all twelve values to `[0,200]`
+- [x] T030 [US1] Update `reapply_property()` at `src/config/parse_config.h:4579` to write four values, preserving the existing `isnoborder`/`isfullscreen` exclusions
+- [x] T031 [US1] Extend the `mango.get_config`/`mango.set_config` whitelists in `src/lua_plugin.h` with the twelve per-edge keys as scalars, so the flat `strcmp` chain and `get_config`'s return type are unchanged
+- [x] T032 [US1] **Fix the pre-existing clamp bypass**: `mango.set_config` at `src/lua_plugin.h:958` writes `config.borderpx` without the `[0,200]` clamp and without calling `reapply_property()`, so values are unclamped and live windows never update. Fix for every key on that path, not only the new ones
 
 ### 3f. State resolution and rendering
 
-- [ ] T033 [US1] Create `src/deco/border.h` with the resolution described in data-model E-02: `reserved[edge] = max` across the three states, `drawn[edge] = current state's widths`. Include it from `mango.c` after `config/parse_config.h`
-- [ ] T034 [US1] Wire `reserved` into `c->bw` at every write site from T022, so space reservation is state-independent and focus changes cannot reflow
-- [ ] T035 [US1] Apply `drawn` in `client_draw_border` (`src/animation/client.h`) for the border rect's size and position, leaving the reserved-minus-drawn band transparent
-- [ ] T036 [US1] Implement the corner rule in `src/deco/border.h`: a corner gets `border_radius` only when its two adjoining edges have equal `drawn` width, else 0. Compose with the existing monitor-edge suppression in `set_client_corner_location()` rather than replacing it
+- [x] T033 [US1] Create `src/deco/border.h` with the resolution described in data-model E-02: `reserved[edge] = max` across the three states, `drawn[edge] = current state's widths`. Include it from `mango.c` after `config/parse_config.h`
+- [x] T034 [US1] Wire `reserved` into `c->bw` at every write site from T022, so space reservation is state-independent and focus changes cannot reflow
+- [x] T035 [US1] Apply `drawn` in `client_draw_border` (`src/animation/client.h`) for the border rect's size and position, leaving the reserved-minus-drawn band transparent
+- [x] T036 [US1] Implement the corner rule in `src/deco/border.h`: a corner gets `border_radius` only when its two adjoining edges have equal `drawn` width, else 0. Compose with the existing monitor-edge suppression in `set_client_corner_location()` rather than replacing it
 
 ### 3g. Gates 2 and 3
 
-- [ ] T037 [US1] Gate 2: `borderpx=8 2 2 2` with `border_radius=6`. Screenshot must show an 8px top and three 2px edges, bottom corners rounded, top corners square mitres
-- [ ] T038 [US1] Gate 3: `borderpx=0`, `focusborderpx=3`. Move focus between two tiled windows and confirm **neither window's content origin moves by a single pixel**. This is FR-004 and SC-002 and is the requirement most likely to fail silently
+- [x] T037 [US1] Gate 2: `borderpx=8 2 2 2` with `border_radius=6`. Screenshot must show an 8px top and three 2px edges, bottom corners rounded, top corners square mitres
+- [x] T038 [US1] Gate 3: `borderpx=0`, `focusborderpx=3`. Move focus between two tiled windows and confirm **neither window's content origin moves by a single pixel**. This is FR-004 and SC-002 and is the requirement most likely to fail silently
 
 ### 3h. Documentation
 
-- [ ] T039 [P] [US1] Update the Dimensions table in `docs/visuals/theming.md:6-16` and add a prose subsection for the arity rules, which a one-line table cell cannot carry
-- [ ] T040 [P] [US1] Add example lines after `assets/config.conf:130`. The parser does **not** strip inline comments, so any explanation goes on its own `#` line
-- [ ] T041 [P] [US1] Fix `README.md:170`, which documents `mango.set_config("border_width", "2")` — a key in neither whitelist, with a string where an integer is required
+- [x] T039 [P] [US1] Update the Dimensions table in `docs/visuals/theming.md:6-16` and add a prose subsection for the arity rules, which a one-line table cell cannot carry
+- [x] T040 [P] [US1] Add example lines after `assets/config.conf:130`. The parser does **not** strip inline comments, so any explanation goes on its own `#` line
+- [x] T041 [P] [US1] Fix `README.md:170`, which documents `mango.set_config("border_width", "2")` — a key in neither whitelist, with a string where an integer is required
 
 **Checkpoint**: US1 is complete and shippable alone. Per-edge and per-state borders
 work from configuration with no scripting.
@@ -142,11 +173,11 @@ on one tag; it appears correctly, follows the window, and vanishes with it.
 
 ### 4a. Factor the Cairo bridge out of text-node.c
 
-- [ ] T042 [US2] Create `src/draw/cairo-node.{c,h}` holding the ~60 lines duplicated twice in `text-node.c`: the `wlr_buffer_impl`, `draw_rounded_rect`, the size-change realloc, the clear-to-transparent, and the commit sequence. Add to the `executable()` source list in `meson.build`
-- [ ] T043 [US2] **Fix the ownership window**: make the buffer own its surface — `cairo_surface_reference()` at `wlr_buffer_init`, `cairo_surface_destroy()` inside the impl's `destroy`. Today `text-node.c` calls `wlr_buffer_drop()` then destroys the surface separately, and `drop` releases only the producer reference, so a consumer holding a lock can read freed memory (research D-14)
-- [ ] T044 [US2] **Fix whole-buffer damage**: allocate one buffer wrapper per surface and reuse it via `wlr_scene_buffer_set_buffer_with_damage`. Today a fresh wrapper is allocated every repaint, which is why wlroots damages the whole node and why a damage region would be ignored
-- [ ] T045 [US2] **Fix stale scale**: make `scale` a required argument of the commit helper, never a remembered field. `mango_group_bar_set_size` re-renders from `node->last_scale` and goes stale across a cross-monitor move
-- [ ] T046 [US2] Convert `MangoJumpLabel` and `MangoGroupBar` in `src/draw/text-node.c` to use the shared node, keeping their text-specific parts (Pango measurement, font cache, `cached_*` dirty checks) unchanged
+- [x] T042 [US2] Create `src/draw/cairo-node.{c,h}` holding the ~60 lines duplicated twice in `text-node.c`: the `wlr_buffer_impl`, `draw_rounded_rect`, the size-change realloc, the clear-to-transparent, and the commit sequence. Add to the `executable()` source list in `meson.build`
+- [x] T043 [US2] **Fix the ownership window**: make the buffer own its surface — `cairo_surface_reference()` at `wlr_buffer_init`, `cairo_surface_destroy()` inside the impl's `destroy`. Today `text-node.c` calls `wlr_buffer_drop()` then destroys the surface separately, and `drop` releases only the producer reference, so a consumer holding a lock can read freed memory (research D-14)
+- [x] T044 [US2] **Fix whole-buffer damage**: allocate one buffer wrapper per surface and reuse it via `wlr_scene_buffer_set_buffer_with_damage`. Today a fresh wrapper is allocated every repaint, which is why wlroots damages the whole node and why a damage region would be ignored
+- [x] T045 [US2] **Fix stale scale**: make `scale` a required argument of the commit helper, never a remembered field. `mango_group_bar_set_size` re-renders from `node->last_scale` and goes stale across a cross-monitor move
+- [x] T046 [US2] Convert `MangoJumpLabel` and `MangoGroupBar` in `src/draw/text-node.c` to use the shared node, keeping their text-specific parts (Pango measurement, font cache, `cached_*` dirty checks) unchanged
 
 ### 4b. The canvas
 
@@ -166,14 +197,14 @@ on one tag; it appears correctly, follows the window, and vanishes with it.
 
 ### 4e. Hook multiplexing
 
-- [ ] T054 [US2] Replace `lua_hook_refs[HOOK_COUNT]` in `src/lua_plugin.h:132` with `LuaHookSlot lua_hook_refs[HOOK_COUNT][16]` carrying a `lua_ref` and a `generation`, per data-model E-06
-- [ ] T055 [US2] Rewrite `lua_api_on()` at `src/lua_plugin.h:691` to append rather than replace, and return an opaque `(slot << 32) | generation` handle. Report slot exhaustion the way `lua_api_timer` does: name the limit on stderr, return nil, register nothing
-- [ ] T056 [US2] Add `mango.off(handle)` to `src/lua_plugin.h` and to `lua_mango_api[]`. Validate the generation; a stale handle returns `false` and must never remove an unrelated handler
-- [ ] T057 [US2] Convert all seven fire functions in `src/lua_plugin.h` to loop over live slots. **Each handler gets its own `lua_pcall` and the loop continues past a failure** — today a broken handler breaks only itself because it is the only one. Keep `lua_in_hook` set around the whole loop, not per handler
-- [ ] T058 [US2] Implement multi-handler `on_rule` semantics in `lua_fire_rule_hook` at `src/lua_plugin.h:1367`: merge returned tables field by field with later handlers overriding, replace `geom`/`float_geom` whole rather than deep-merging, and apply once after the loop so there is still exactly one `setmon()` and one `arrange()` (research D-11)
-- [ ] T059 [US2] Extend the reload snapshot in `lua_load_init_script` at `src/lua_plugin.h:1618-1626` to the 2-D array, and the failure/success unref loops at `:1642` and `:1666`. Refs belong to a specific `lua_State`; unref-ing against the wrong one is the exact bug the comment there records having been fixed once already
-- [ ] T060 [US2] Convert the three unregister-idiom sites in `assets/plugins/session.lua:671-672` to `mango.off`. **This repairs two live bugs**: `rules.lua` and `session.lua` both register `on_rule`, and `spawn_target.lua` and `session.lua` both register `on_client_map`, and today whichever loads last silently unregisters the other
-- [ ] T061 [P] [US2] Write a migration note in `docs/` for users whose `init.lua` uses `mango.on(event, function() end)` as an unregister idiom; the operator's own config has four such sites and registers `on_restore_rule` twice
+- [x] T054 [US2] Replace `lua_hook_refs[HOOK_COUNT]` in `src/lua_plugin.h:132` with `LuaHookSlot lua_hook_refs[HOOK_COUNT][16]` carrying a `lua_ref` and a `generation`, per data-model E-06
+- [x] T055 [US2] Rewrite `lua_api_on()` at `src/lua_plugin.h:691` to append rather than replace, and return an opaque `(slot << 32) | generation` handle. Report slot exhaustion the way `lua_api_timer` does: name the limit on stderr, return nil, register nothing
+- [x] T056 [US2] Add `mango.off(handle)` to `src/lua_plugin.h` and to `lua_mango_api[]`. Validate the generation; a stale handle returns `false` and must never remove an unrelated handler
+- [x] T057 [US2] Convert all seven fire functions in `src/lua_plugin.h` to loop over live slots. **Each handler gets its own `lua_pcall` and the loop continues past a failure** — today a broken handler breaks only itself because it is the only one. Keep `lua_in_hook` set around the whole loop, not per handler
+- [x] T058 [US2] Implement multi-handler `on_rule` semantics in `lua_fire_rule_hook` at `src/lua_plugin.h:1367`: merge returned tables field by field with later handlers overriding, replace `geom`/`float_geom` whole rather than deep-merging, and apply once after the loop so there is still exactly one `setmon()` and one `arrange()` (research D-11)
+- [x] T059 [US2] Extend the reload snapshot in `lua_load_init_script` at `src/lua_plugin.h:1618-1626` to the 2-D array, and the failure/success unref loops at `:1642` and `:1666`. Refs belong to a specific `lua_State`; unref-ing against the wrong one is the exact bug the comment there records having been fixed once already
+- [x] T060 [US2] Convert the three unregister-idiom sites in `assets/plugins/session.lua:671-672` to `mango.off`. **This repairs two live bugs**: `rules.lua` and `session.lua` both register `on_rule`, and `spawn_target.lua` and `session.lua` both register `on_client_map`, and today whichever loads last silently unregisters the other
+- [x] T061 [P] [US2] Write a migration note in `docs/` for users whose `init.lua` uses `mango.on(event, function() end)` as an unregister idiom; the operator's own config has four such sites and registers `on_restore_rule` twice
 
 ### 4f. Lua bindings
 
@@ -203,9 +234,9 @@ on one tag; it appears correctly, follows the window, and vanishes with it.
 **Independent test**: One script drawing all 23 shapes in a grid; every shape
 matches its name.
 
-- [ ] T073 [P] [US3] Vendor `lib/gears/shape.lua` to `assets/vendor/awesome/shape.lua`. Four edits only: inline the nine-line `gears.math.sign`, repoint the `gears.matrix` require, preserve the `@author`/`@copyright` LDoc tags roughly 40 lines in, add a dated modification notice
-- [ ] T074 [P] [US3] Vendor `lib/gears/matrix.lua` to `assets/vendor/awesome/matrix.lua`. Delete the load-time `require("lgi").cairo` at line 9 and rewrite `to_cairo_matrix`; everything else is pure table arithmetic
-- [ ] T075 [P] [US3] Add `LICENSE.awesome` at the repository root matching the `LICENSE.dwl` convention. AwesomeWM is GPL-2.0-or-later, which combines into this project's GPL-3.0. The files carry **no license headers**, only LDoc tags, so the obligation is preserving those plus a modification notice
+- [x] T073 [P] [US3] Vendor `lib/gears/shape.lua` to `assets/vendor/awesome/shape.lua`. Four edits only: inline the nine-line `gears.math.sign`, repoint the `gears.matrix` require, preserve the `@author`/`@copyright` LDoc tags roughly 40 lines in, add a dated modification notice
+- [x] T074 [P] [US3] Vendor `lib/gears/matrix.lua` to `assets/vendor/awesome/matrix.lua`. Delete the load-time `require("lgi").cairo` at line 9 and rewrite `to_cairo_matrix`; everything else is pure table arithmetic
+- [x] T075 [P] [US3] Add `LICENSE.awesome` at the repository root matching the `LICENSE.dwl` convention. AwesomeWM is GPL-2.0-or-later, which combines into this project's GPL-3.0. The files carry **no license headers**, only LDoc tags, so the obligation is preserving those plus a modification notice
 - [ ] T076 [US3] Create `assets/deco/init.lua` as the mango-owned wrapper exposing `mango.deco.shape.*` over the vendored files, so our own shapes are added without touching the imports
 - [ ] T077 [US3] Reimplement the useful part of `gears/color.lua` as `assets/deco/color.lua` — hex parsing and the `"x0,y0:x1,y1:stops"` gradient grammar, roughly 60-80 lines. Do not vendor: every `create_*_pattern` is a wrapper around a C constructor and named colours route through Pango
 - [ ] T078 [US3] Implement the pattern userdata and `mango.deco.pattern.solid/linear/radial` per `contracts/lua-api.md` §6, with `__gc` calling `cairo_pattern_destroy`. Bind `cairo_extend_t` as a string mapped in C
@@ -225,7 +256,7 @@ optionally a beat behind.
 **Independent test**: Resize a window with a decoration; it tracks during motion and
 eases into place afterwards, with a configured delay visibly taking effect.
 
-- [ ] T082 [US4] **First**: write a five-line harness confirming `find_animation_curve_at()` returns a small positive value rather than zero for negative input. This was traced by hand through the binary search, never executed, and the entire delay design depends on it (research D-08)
+- [x] T082 [US4] **First**: write a five-line harness confirming `find_animation_curve_at()` returns a small positive value rather than zero for negative input. This was traced by hand through the binary search, never executed, and the entire delay design depends on it (research D-08)
 - [ ] T083 [US4] Add `SettleAnimation` to `Client` in `src/mango.c` per data-model E-05, modelled on `struct mango_opacity_animation` which is the only existing animation owning its own clock
 - [ ] T084 [US4] Add the settle config keys to `src/config/parse_config.h` per `contracts/config-keys.md` §2, reusing `parse_double_array` for the curve and clamping the delay to `[0,500]`
 - [ ] T085 [US4] Implement the tick as `client_apply_decoration_settle(c)` and call it from `client_draw_frame()` at `src/animation/client.h:1621`, alongside `client_apply_focus_opacity`, OR-ing into the return value. **Not** from `client_apply_clip`, which is gated behind `need_output_flush` and is therefore never called once motion ends (research D-07)
@@ -254,12 +285,12 @@ eases into place afterwards, with a configured delay visibly taking effect.
 These are pre-existing. Each would perturb the pixel diff that makes T024 meaningful,
 so each wants its own change with that diff in hand.
 
-- [ ] T098 [P] File: shadow sits `shadows_size` px down and right of every window (`box_shadow.frag:73` vs `animation/client.h:318-323`); also in `layer.h`, so upstream
-- [ ] T099 [P] File: `parse_config()` returns `parse_correct || keybindings_conflict`, so `mango -p` reports success when parsing failed if a keybind conflict also exists. **This is the gate Nix build-time validation depends on**
-- [ ] T100 [P] File: `client_draw_blur` dead store at `animation/client.h:505-520` — the whole `if` body is unconditionally overwritten four lines later. Blur is mis-sized in the common case
-- [ ] T101 [P] File: `apply_window_snap` at `mango.c:1981` reads the global `config.borderpx` rather than `c->bw`, with an inverted condition
-- [ ] T102 [P] File: clip over-extension at `animation/client.h:662-666` eats a visible border stripe when a window slides off screen by less than a border width
-- [ ] T103 [P] File: `check_hit_no_border` ignores `config.smartgaps` on the placement path in `setclient_coordinate_center`
+- [x] T098 [P] File: shadow sits `shadows_size` px down and right of every window (`box_shadow.frag:73` vs `animation/client.h:318-323`); also in `layer.h`, so upstream
+- [x] T099 [P] File: `parse_config()` returns `parse_correct || keybindings_conflict`, so `mango -p` reports success when parsing failed if a keybind conflict also exists. **This is the gate Nix build-time validation depends on**
+- [x] T100 [P] File: `client_draw_blur` dead store at `animation/client.h:505-520` — the whole `if` body is unconditionally overwritten four lines later. Blur is mis-sized in the common case
+- [x] T101 [P] File: `apply_window_snap` at `mango.c:1981` reads the global `config.borderpx` rather than `c->bw`, with an inverted condition
+- [x] T102 [P] File: clip over-extension at `animation/client.h:662-666` eats a visible border stripe when a window slides off screen by less than a border width
+- [x] T103 [P] File: `check_hit_no_border` ignores `config.smartgaps` on the placement path in `setclient_coordinate_center`
 
 ---
 
