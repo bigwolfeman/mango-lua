@@ -10,7 +10,7 @@ prove the change is invisible. No configuration, no rendering change yet.
 
 - [x] G2: Client.bw and overview_backup_bw both carry it
   CHECK: grep -cE "struct client_bw (bw|overview_backup_bw);" src/mango.c
-  EXPECT: 2
+  EXPECT: /^2\s*$/m
   EVIDENCE: 2
 
 - [x] G3: the bw == 0 sentinel is replaced by an explicit flag
@@ -20,13 +20,13 @@ prove the change is invisible. No configuration, no rendering change yet.
 
 - [x] G4: bwoffset and delta are deleted, not widened
   CHECK: grep -c "bwoffset\|int32_t delta" src/animation/client.h
-  EXPECT: 0
+  EXPECT: /^0\s*$/m
   EVIDENCE: 0
 
 - [x] G5: the tree builds clean; the compiler is the check that no scalar use
       of bw survives, because a struct cannot be used in arithmetic
   CHECK: ninja -C build-deco 2>&1 | grep -cE "error|warning: .*sign-compare"
-  EXPECT: 0
+  EXPECT: /^0\s*$/m
   EVIDENCE: forced full recompile of all 4 TUs, then the CHECK: "[5/5] Linking
     target mango" and grep count 0. Separately, an explicit -Wsign-compare
     build of mango.c fell from 50 warnings at HEAD to 44 here: the 6 removed

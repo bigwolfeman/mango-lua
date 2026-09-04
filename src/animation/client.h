@@ -639,7 +639,7 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 		c->fake_no_border = true;
 		return;
 	} else if (!c->isfullscreen && VISIBLEON(c, c->mon)) {
-		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
+		c->bw = c->isnoborder ? client_bw_uniform(0) : config_border_reserved();
 		c->fake_no_border = false;
 	}
 

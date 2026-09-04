@@ -912,26 +912,65 @@ static int lua_api_timer_cancel(lua_State *LL) {
     return 0;
 }
 
+/* Read an integer argument and clamp it into [lo,hi].
+ *
+ * lua_Integer is 64 bits wide, so narrowing to int32_t before comparing would
+ * wrap a large value into range instead of saturating: set_config("borderpx",
+ * 4294967296) has to clamp to 200, not to 0. Comparing at lua_Integer width and
+ * narrowing afterwards is what makes that true. It also keeps the argument out
+ * of CLAMP_INT, which evaluates its first operand three times.
+ * ---------------------------------------------------------------------- */
+static int32_t lua_config_clamped_int(lua_State *LL, int idx, int32_t lo,
+                                      int32_t hi) {
+    lua_Integer v = luaL_checkinteger(LL, idx);
+    if (v < (lua_Integer)lo) return lo;
+    if (v > (lua_Integer)hi) return hi;
+    return (int32_t)v;
+}
+
 /* -------------------------------------------------------------------------
  * Runtime config read / write
  *
  * Supported keys: gappih, gappiv, gappoh, gappov, borderpx,
  *   sloppyfocus, animations, border_radius, focused_opacity,
- *   unfocused_opacity
+ *   unfocused_opacity, and the twelve per-edge border widths
+ *   {borderpx,focusborderpx,urgentborderpx}_{top,right,bottom,left}.
+ *
+ * Every key is a scalar, so the flat strcmp chain and get_config's return
+ * type stay as they were. Reading "borderpx" returns the top edge, which is
+ * the first value of the CSS order; read the per-edge keys when the four may
+ * differ.
+ *
+ * Writes go through the same clamp as the config file. set_config writes the
+ * raw spec and calls resolve_border_widths(), so a change to borderpx still
+ * reaches the focus and urgent widths that inherit from it, then
+ * reapply_property() pushes the result onto live windows.
  * ---------------------------------------------------------------------- */
 static int lua_api_get_config(lua_State *LL) {
     const char *key = luaL_checkstring(LL, 1);
 
-    if      (strcmp(key, "gappih")            == 0) lua_pushinteger(LL, (lua_Integer)config.gappih);
-    else if (strcmp(key, "gappiv")            == 0) lua_pushinteger(LL, (lua_Integer)config.gappiv);
-    else if (strcmp(key, "gappoh")            == 0) lua_pushinteger(LL, (lua_Integer)config.gappoh);
-    else if (strcmp(key, "gappov")            == 0) lua_pushinteger(LL, (lua_Integer)config.gappov);
-    else if (strcmp(key, "borderpx")          == 0) lua_pushinteger(LL, (lua_Integer)config.borderpx);
-    else if (strcmp(key, "sloppyfocus")       == 0) lua_pushboolean(LL, config.sloppyfocus);
-    else if (strcmp(key, "animations")        == 0) lua_pushboolean(LL, config.animations);
-    else if (strcmp(key, "border_radius")     == 0) lua_pushinteger(LL, (lua_Integer)config.border_radius);
-    else if (strcmp(key, "focused_opacity")   == 0) lua_pushnumber(LL,  (lua_Number)config.focused_opacity);
-    else if (strcmp(key, "unfocused_opacity") == 0) lua_pushnumber(LL,  (lua_Number)config.unfocused_opacity);
+    if      (strcmp(key, "gappih")                == 0) lua_pushinteger(LL, (lua_Integer)config.gappih);
+    else if (strcmp(key, "gappiv")                == 0) lua_pushinteger(LL, (lua_Integer)config.gappiv);
+    else if (strcmp(key, "gappoh")                == 0) lua_pushinteger(LL, (lua_Integer)config.gappoh);
+    else if (strcmp(key, "gappov")                == 0) lua_pushinteger(LL, (lua_Integer)config.gappov);
+    else if (strcmp(key, "borderpx")              == 0) lua_pushinteger(LL, (lua_Integer)config.borderpx.top);
+    else if (strcmp(key, "borderpx_top")          == 0) lua_pushinteger(LL, (lua_Integer)config.borderpx.top);
+    else if (strcmp(key, "borderpx_right")        == 0) lua_pushinteger(LL, (lua_Integer)config.borderpx.right);
+    else if (strcmp(key, "borderpx_bottom")       == 0) lua_pushinteger(LL, (lua_Integer)config.borderpx.bottom);
+    else if (strcmp(key, "borderpx_left")         == 0) lua_pushinteger(LL, (lua_Integer)config.borderpx.left);
+    else if (strcmp(key, "focusborderpx_top")     == 0) lua_pushinteger(LL, (lua_Integer)config.focusborderpx.top);
+    else if (strcmp(key, "focusborderpx_right")   == 0) lua_pushinteger(LL, (lua_Integer)config.focusborderpx.right);
+    else if (strcmp(key, "focusborderpx_bottom")  == 0) lua_pushinteger(LL, (lua_Integer)config.focusborderpx.bottom);
+    else if (strcmp(key, "focusborderpx_left")    == 0) lua_pushinteger(LL, (lua_Integer)config.focusborderpx.left);
+    else if (strcmp(key, "urgentborderpx_top")    == 0) lua_pushinteger(LL, (lua_Integer)config.urgentborderpx.top);
+    else if (strcmp(key, "urgentborderpx_right")  == 0) lua_pushinteger(LL, (lua_Integer)config.urgentborderpx.right);
+    else if (strcmp(key, "urgentborderpx_bottom") == 0) lua_pushinteger(LL, (lua_Integer)config.urgentborderpx.bottom);
+    else if (strcmp(key, "urgentborderpx_left")   == 0) lua_pushinteger(LL, (lua_Integer)config.urgentborderpx.left);
+    else if (strcmp(key, "sloppyfocus")           == 0) lua_pushboolean(LL, config.sloppyfocus);
+    else if (strcmp(key, "animations")            == 0) lua_pushboolean(LL, config.animations);
+    else if (strcmp(key, "border_radius")         == 0) lua_pushinteger(LL, (lua_Integer)config.border_radius);
+    else if (strcmp(key, "focused_opacity")       == 0) lua_pushnumber(LL,  (lua_Number)config.focused_opacity);
+    else if (strcmp(key, "unfocused_opacity")     == 0) lua_pushnumber(LL,  (lua_Number)config.unfocused_opacity);
     else {
         fprintf(stderr, "[lua] get_config: unknown key '%s'\n", key);
         lua_pushnil(LL);
@@ -942,28 +981,79 @@ static int lua_api_get_config(lua_State *LL) {
 static int lua_api_set_config(lua_State *LL) {
     const char *key = luaL_checkstring(LL, 1);
     int need_arrange = 0;
+    int need_border  = 0;
 
     if (strcmp(key, "gappih") == 0) {
-        config.gappih = (uint32_t)luaL_checkinteger(LL, 2);
+        config.gappih = (uint32_t)lua_config_clamped_int(LL, 2, 0, 1000);
         need_arrange  = 1;
     } else if (strcmp(key, "gappiv") == 0) {
-        config.gappiv = (uint32_t)luaL_checkinteger(LL, 2);
+        config.gappiv = (uint32_t)lua_config_clamped_int(LL, 2, 0, 1000);
         need_arrange  = 1;
     } else if (strcmp(key, "gappoh") == 0) {
-        config.gappoh = (uint32_t)luaL_checkinteger(LL, 2);
+        config.gappoh = (uint32_t)lua_config_clamped_int(LL, 2, 0, 1000);
         need_arrange  = 1;
     } else if (strcmp(key, "gappov") == 0) {
-        config.gappov = (uint32_t)luaL_checkinteger(LL, 2);
+        config.gappov = (uint32_t)lua_config_clamped_int(LL, 2, 0, 1000);
         need_arrange  = 1;
     } else if (strcmp(key, "borderpx") == 0) {
-        config.borderpx = (uint32_t)luaL_checkinteger(LL, 2);
-        need_arrange    = 1;
+        config.borderpx_spec.group =
+            client_bw_uniform(lua_config_clamped_int(LL, 2, 0, 200));
+        config.borderpx_spec.group_set = true;
+        need_border = 1;
+    } else if (strcmp(key, "borderpx_top") == 0) {
+        config.borderpx_spec.edge.top = lua_config_clamped_int(LL, 2, 0, 200);
+        config.borderpx_spec.edge_mask |= BW_EDGE_TOP;
+        need_border = 1;
+    } else if (strcmp(key, "borderpx_right") == 0) {
+        config.borderpx_spec.edge.right = lua_config_clamped_int(LL, 2, 0, 200);
+        config.borderpx_spec.edge_mask |= BW_EDGE_RIGHT;
+        need_border = 1;
+    } else if (strcmp(key, "borderpx_bottom") == 0) {
+        config.borderpx_spec.edge.bottom = lua_config_clamped_int(LL, 2, 0, 200);
+        config.borderpx_spec.edge_mask |= BW_EDGE_BOTTOM;
+        need_border = 1;
+    } else if (strcmp(key, "borderpx_left") == 0) {
+        config.borderpx_spec.edge.left = lua_config_clamped_int(LL, 2, 0, 200);
+        config.borderpx_spec.edge_mask |= BW_EDGE_LEFT;
+        need_border = 1;
+    } else if (strcmp(key, "focusborderpx_top") == 0) {
+        config.focusborderpx_spec.edge.top = lua_config_clamped_int(LL, 2, 0, 200);
+        config.focusborderpx_spec.edge_mask |= BW_EDGE_TOP;
+        need_border = 1;
+    } else if (strcmp(key, "focusborderpx_right") == 0) {
+        config.focusborderpx_spec.edge.right = lua_config_clamped_int(LL, 2, 0, 200);
+        config.focusborderpx_spec.edge_mask |= BW_EDGE_RIGHT;
+        need_border = 1;
+    } else if (strcmp(key, "focusborderpx_bottom") == 0) {
+        config.focusborderpx_spec.edge.bottom = lua_config_clamped_int(LL, 2, 0, 200);
+        config.focusborderpx_spec.edge_mask |= BW_EDGE_BOTTOM;
+        need_border = 1;
+    } else if (strcmp(key, "focusborderpx_left") == 0) {
+        config.focusborderpx_spec.edge.left = lua_config_clamped_int(LL, 2, 0, 200);
+        config.focusborderpx_spec.edge_mask |= BW_EDGE_LEFT;
+        need_border = 1;
+    } else if (strcmp(key, "urgentborderpx_top") == 0) {
+        config.urgentborderpx_spec.edge.top = lua_config_clamped_int(LL, 2, 0, 200);
+        config.urgentborderpx_spec.edge_mask |= BW_EDGE_TOP;
+        need_border = 1;
+    } else if (strcmp(key, "urgentborderpx_right") == 0) {
+        config.urgentborderpx_spec.edge.right = lua_config_clamped_int(LL, 2, 0, 200);
+        config.urgentborderpx_spec.edge_mask |= BW_EDGE_RIGHT;
+        need_border = 1;
+    } else if (strcmp(key, "urgentborderpx_bottom") == 0) {
+        config.urgentborderpx_spec.edge.bottom = lua_config_clamped_int(LL, 2, 0, 200);
+        config.urgentborderpx_spec.edge_mask |= BW_EDGE_BOTTOM;
+        need_border = 1;
+    } else if (strcmp(key, "urgentborderpx_left") == 0) {
+        config.urgentborderpx_spec.edge.left = lua_config_clamped_int(LL, 2, 0, 200);
+        config.urgentborderpx_spec.edge_mask |= BW_EDGE_LEFT;
+        need_border = 1;
     } else if (strcmp(key, "sloppyfocus") == 0) {
         config.sloppyfocus = lua_toboolean(LL, 2);
     } else if (strcmp(key, "animations") == 0) {
         config.animations = lua_toboolean(LL, 2);
     } else if (strcmp(key, "border_radius") == 0) {
-        config.border_radius = (int32_t)luaL_checkinteger(LL, 2);
+        config.border_radius = lua_config_clamped_int(LL, 2, 0, 100);
         need_arrange = 1;
     } else if (strcmp(key, "focused_opacity") == 0) {
         config.focused_opacity = (float)luaL_checknumber(LL, 2);
@@ -972,6 +1062,16 @@ static int lua_api_set_config(lua_State *LL) {
     } else {
         fprintf(stderr, "[lua] set_config: unknown key '%s'\n", key);
         return 0;
+    }
+
+    if (need_border) {
+        /* Clamp to [0,200] the same way the config file path does, then push
+         * the result onto every live window. Writing config.borderpx directly
+         * left existing clients drawing a border around an unchanged content
+         * box, which is visible corruption, not a no-op. */
+        resolve_border_widths();
+        reapply_property();
+        need_arrange = 1;
     }
 
     if (need_arrange) {

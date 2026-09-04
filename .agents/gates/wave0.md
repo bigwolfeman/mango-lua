@@ -9,7 +9,7 @@ Scope: a build, a way to run it safely, and a way to prove a visual claim.
 
 - [x] G2: T002 luajit pinned to >=2.1
   CHECK: grep -c "dependency('luajit', version : '>=2.1'" meson.build
-  EXPECT: 1
+  EXPECT: /^1\s*$/m
   EVIDENCE: meson.build:45 `luajit_dep = dependency('luajit', version : '>=2.1', required : false)`; configure reports `luajit found: YES 2.1.1783415239`.
 
 - [x] G3: T003 src/CLAUDE.md names the four real translation units

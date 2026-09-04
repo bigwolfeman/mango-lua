@@ -1320,7 +1320,7 @@ void show_scratchpad(Client *c) {
 	if (c->isfullscreen || c->ismaximizescreen) {
 		client_pending_fullscreen_state(c, 0);
 		client_pending_maximized_state(c, 0);
-		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
+		c->bw = c->isnoborder ? client_bw_uniform(0) : config_border_reserved();
 	}
 
 	/* return if fullscreen */
@@ -1990,13 +1990,15 @@ void apply_window_snap(Client *c) {
 	int32_t snap_up_mon = 0, snap_down_mon = 0, snap_left_mon = 0,
 			snap_right_mon = 0;
 
-	uint32_t cbw = !render_border || c->fake_no_border ? config.borderpx : 0;
-	uint32_t tcbw;
+	struct client_bw cbw = !render_border || c->fake_no_border
+							   ? config_border_reserved()
+							   : client_bw_uniform(0);
+	struct client_bw tcbw;
 	uint32_t cx, cy, cw, ch, tcx, tcy, tcw, tch;
-	cx = c->geom.x + cbw;
-	cy = c->geom.y + cbw;
-	cw = c->geom.width - 2 * cbw;
-	ch = c->geom.height - 2 * cbw;
+	cx = c->geom.x + cbw.left;
+	cy = c->geom.y + cbw.top;
+	cw = c->geom.width - cbw.left - cbw.right;
+	ch = c->geom.height - cbw.top - cbw.bottom;
 
 	Client *tc = NULL;
 	if (!c || !c->mon || !client_surface(c)->mapped || c->iskilling)
@@ -2009,11 +2011,13 @@ void apply_window_snap(Client *c) {
 		if (tc && tc->isfloating && !tc->iskilling &&
 			client_surface(tc)->mapped && VISIBLEON(tc, c->mon)) {
 
-			tcbw = !render_border || tc->fake_no_border ? config.borderpx : 0;
-			tcx = tc->geom.x + tcbw;
-			tcy = tc->geom.y + tcbw;
-			tcw = tc->geom.width - 2 * tcbw;
-			tch = tc->geom.height - 2 * tcbw;
+			tcbw = !render_border || tc->fake_no_border
+					   ? config_border_reserved()
+					   : client_bw_uniform(0);
+			tcx = tc->geom.x + tcbw.left;
+			tcy = tc->geom.y + tcbw.top;
+			tcw = tc->geom.width - tcbw.left - tcbw.right;
+			tch = tc->geom.height - tcbw.top - tcbw.bottom;
 
 			snap_left_temp = cx - tcx - tcw;
 			snap_right_temp = tcx - cx - cw;
@@ -3771,7 +3775,7 @@ createnotify(struct wl_listener *listener, void *data) {
 	/* Allocate a Client for this surface */
 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
 	c->surface.xdg = toplevel->base;
-	c->bw = client_bw_uniform(config.borderpx);
+	c->bw = config_border_reserved();
 
 	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
 	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
@@ -4910,7 +4914,7 @@ mapnotify(struct wl_listener *listener, void *data) {
 		c->bw = client_bw_uniform(0);
 		c->isnoborder = 1;
 	} else {
-		c->bw = client_bw_uniform(config.borderpx);
+		c->bw = config_border_reserved();
 	}
 
 	if (client_should_global(c)) {
@@ -6051,7 +6055,7 @@ void setmaximizescreen(Client *c, int32_t maximizescreen, bool rearrange) {
 		if (!is_scroller_layout(c->mon) || c->isfloating)
 			resize(c, maximizescreen_box, 0);
 	} else {
-		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
+		c->bw = c->isnoborder ? client_bw_uniform(0) : config_border_reserved();
 		if (c->isfloating)
 			setfloating(c, 1);
 	}
@@ -6112,7 +6116,7 @@ void setfullscreen(Client *c, int32_t fullscreen,
 			resize(c, c->mon->m, 1);
 
 	} else {
-		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
+		c->bw = c->isnoborder ? client_bw_uniform(0) : config_border_reserved();
 		if (c->isfloating)
 			setfloating(c, 1);
 	}

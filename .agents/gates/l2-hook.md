@@ -21,7 +21,7 @@ Facts verified by the driver against the tree, which correct `tasks.md`:
 
 - [ ] G1: the ref table is two-dimensional with a generation per slot
   CHECK: grep -c "lua_hook_refs\[HOOK_COUNT\]\[16\]" src/lua_plugin.h
-  EXPECT: 1
+  EXPECT: /^1\s*$/m
   EVIDENCE: pending
 
 - [ ] G2: mango.on appends and returns a handle; mango.off is registered

@@ -5,7 +5,7 @@ defects fixed on the way out. No canvas, no Lua.
 
 - [ ] G1: the shared unit exists and compiles as its own translation unit
   CHECK: ls src/draw/cairo-node.c src/draw/cairo-node.h && grep -c "cairo-node.c" meson.build
-  EXPECT: 1
+  EXPECT: /^1\s*$/m
   EVIDENCE: pending
 
 - [ ] G2: the buffer owns its surface (T043). cairo_surface_reference at init,
@@ -29,12 +29,12 @@ defects fixed on the way out. No canvas, no Lua.
 
 - [ ] G5: text-node.c uses the shared node and keeps its text-specific parts
   CHECK: grep -c "cairo-node.h" src/draw/text-node.c
-  EXPECT: 1
+  EXPECT: /^1\s*$/m
   EVIDENCE: pending
 
 - [ ] G6: the tree builds clean
   CHECK: ninja -C build-deco 2>&1 | grep -cE "error|warning"
-  EXPECT: 0
+  EXPECT: /^0\s*$/m
   EVIDENCE: pending
 
 - [ ] G7: the two existing users still render. group bar and jump label are

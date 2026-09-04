@@ -231,7 +231,7 @@ void overview_backup(Client *c) {
 		client_pending_fullscreen_state(c, 0); // 清除窗口全屏标志
 		client_pending_maximized_state(c, 0);
 	}
-	c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
+	c->bw = c->isnoborder ? client_bw_uniform(0) : config_border_reserved();
 
 	client_set_tiled(c, WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT |
 							WLR_EDGE_RIGHT);
@@ -253,9 +253,9 @@ void overview_restore(Client *c, const Arg *arg) {
 	/* A window created while overview was already open has no recorded
 	 * width. The old code detected that with `bw == 0`, which collides with
 	 * every legitimate zero width; has_overview_backup says it exactly. */
-	c->bw = c->has_overview_backup
-				? c->overview_backup_bw
-				: client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
+	c->bw = c->has_overview_backup ? c->overview_backup_bw
+			: c->isnoborder		   ? client_bw_uniform(0)
+								   : config_border_reserved();
 	c->animation.tagining = false;
 	c->is_restoring_from_ov = (arg->ui & c->tags & TAGMASK) == 0 ? true : false;
 

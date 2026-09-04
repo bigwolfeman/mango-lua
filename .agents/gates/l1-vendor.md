@@ -23,7 +23,7 @@ Scope: tasks.md T073-T075. Files and licensing only. No bindings, no wrapper.
       line 9 `require("lgi").cairo` would pull a GObject binding into the
       compositor process.
   CHECK: grep -c "lgi" assets/vendor/awesome/matrix.lua
-  EXPECT: 0
+  EXPECT: /^0\s*$/m
   EVIDENCE: 0
   $ grep -c "lgi" assets/vendor/awesome/matrix.lua
   0

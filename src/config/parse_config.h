@@ -18,6 +18,33 @@
 #define CLAMP_FLOAT(x, min, max)                                               \
 	((x) < (min) ? (min) : ((x) > (max) ? (max) : (x)))
 
+/* One edge of a border width, as a bit, in the same clockwise order as
+ * struct client_bw. */
+enum {
+	BW_EDGE_TOP = 1u << 0,
+	BW_EDGE_RIGHT = 1u << 1,
+	BW_EDGE_BOTTOM = 1u << 2,
+	BW_EDGE_LEFT = 1u << 3,
+};
+
+/* One border-width key exactly as the config file wrote it.
+ *
+ * `group` holds the value of the grouped form (`borderpx=6 2 2 2`) and
+ * `group_set` says whether that form appeared at all, which is how
+ * focusborderpx and urgentborderpx know to inherit from borderpx. `edge`
+ * holds values from the single-edge forms (`borderpx_top=8`) and `edge_mask`
+ * marks which of them appeared, so a single-edge key wins over the grouped
+ * key regardless of the order of the two lines.
+ *
+ * override_config() folds a spec into the resolved struct client_bw that the
+ * rest of the compositor reads; nothing outside the parser reads a spec. */
+struct border_width_spec {
+	struct client_bw group;
+	struct client_bw edge;
+	uint8_t edge_mask;
+	bool group_set;
+};
+
 enum { NUM_TYPE_MINUS, NUM_TYPE_PLUS, NUM_TYPE_DEFAULT };
 
 enum { KEY_TYPE_CODE, KEY_TYPE_SYM };
@@ -365,7 +392,16 @@ typedef struct {
 	uint32_t gappiv;
 	uint32_t gappoh;
 	uint32_t gappov;
-	uint32_t borderpx;
+	/* Border widths, resolved and clamped by override_config(). Read these,
+	 * not the specs below. focusborderpx and urgentborderpx inherit borderpx
+	 * edge by edge wherever the config file did not set them. */
+	struct client_bw borderpx;
+	struct client_bw focusborderpx;
+	struct client_bw urgentborderpx;
+	/* Raw parser state for the three keys above. */
+	struct border_width_spec borderpx_spec;
+	struct border_width_spec focusborderpx_spec;
+	struct border_width_spec urgentborderpx_spec;
 	uint32_t group_bar_height;
 	float scratchpad_width_ratio;
 	float scratchpad_height_ratio;
@@ -536,6 +572,194 @@ int32_t parse_double_array(const char *input, double *output,
 
 	free(dup);
 	return count;
+}
+
+/* Split `input` into integers on commas, spaces or tabs, so that both
+ * `6,2,2,2` and `6 2 2 2` parse.
+ *
+ * Returns the number of tokens found and writes the first `max_count` of them
+ * to `output`. The returned count is the true token count even when it exceeds
+ * `max_count`, so a caller checking arity can reject an over-long value rather
+ * than silently accepting its prefix. Returns -1 if any token is not an
+ * integer, matching parse_double_array's contract.
+ *
+ * Negative tokens parse. Range is not grammar: override_config() clamps every
+ * border width to [0,200], and rejecting the value here would report a range
+ * error as a syntax error. */
+int32_t parse_int_array(const char *input, int32_t *output, int32_t max_count) {
+	char *dup = strdup(input);
+	if (!dup) {
+		return -1;
+	}
+	int32_t count = 0;
+
+	memset(output, 0, max_count * sizeof(int32_t));
+
+	for (char *token = strtok(dup, ", \t"); token != NULL;
+		 token = strtok(NULL, ", \t")) {
+		trim_whitespace(token);
+		if (*token == '\0') {
+			continue;
+		}
+		char *endptr;
+		long val = strtol(token, &endptr, 10);
+		if (endptr == token || *endptr != '\0') {
+			fprintf(stderr,
+					"\033[1m\033[31m[ERROR]:\033[33m Invalid integer in "
+					"array: %s\n",
+					token);
+			free(dup);
+			return -1;
+		}
+		if (count < max_count) {
+			/* strtol saturates at LONG_MAX/LONG_MIN on overflow. Narrow
+			 * deliberately rather than letting the cast wrap; the [0,200]
+			 * clamp in override_config() then does the rest. */
+			if (val > INT32_MAX) {
+				val = INT32_MAX;
+			} else if (val < INT32_MIN) {
+				val = INT32_MIN;
+			}
+			output[count] = (int32_t)val;
+		}
+		count++;
+	}
+
+	free(dup);
+	return count;
+}
+
+/* Fold one border-width spec into resolved, clamped per-edge widths.
+ *
+ * Precedence per edge: a single-edge key wins, then the grouped key, then
+ * `fallback`. Resolution runs once in override_config() rather than during
+ * parsing, which is what makes precedence independent of line order. */
+static struct client_bw resolve_border_spec(const struct border_width_spec *s,
+											const struct client_bw *fallback) {
+	struct client_bw out;
+#define RESOLVE_BORDER_EDGE(field, bit)                                        \
+	out.field = (s->edge_mask & (bit))                                         \
+					? s->edge.field                                            \
+					: (s->group_set ? s->group.field : fallback->field);       \
+	out.field = CLAMP_INT(out.field, 0, 200);
+	RESOLVE_BORDER_EDGE(top, BW_EDGE_TOP)
+	RESOLVE_BORDER_EDGE(right, BW_EDGE_RIGHT)
+	RESOLVE_BORDER_EDGE(bottom, BW_EDGE_BOTTOM)
+	RESOLVE_BORDER_EDGE(left, BW_EDGE_LEFT)
+#undef RESOLVE_BORDER_EDGE
+	return out;
+}
+
+static inline int32_t bw_max3(int32_t a, int32_t b, int32_t c) {
+	int32_t m = a > b ? a : b;
+	return m > c ? m : c;
+}
+
+/* Space a client reserves per edge: the maximum drawn width across every
+ * state. Only the drawn width varies with focus, so a window never moves or
+ * resizes when focus changes. See contracts/config-keys.md section 1. */
+static inline struct client_bw config_border_reserved(void) {
+	return (struct client_bw){
+		.top = bw_max3(config.borderpx.top, config.focusborderpx.top,
+					   config.urgentborderpx.top),
+		.right = bw_max3(config.borderpx.right, config.focusborderpx.right,
+						 config.urgentborderpx.right),
+		.bottom = bw_max3(config.borderpx.bottom, config.focusborderpx.bottom,
+						  config.urgentborderpx.bottom),
+		.left = bw_max3(config.borderpx.left, config.focusborderpx.left,
+						config.urgentborderpx.left),
+	};
+}
+
+/* Fold the three border-width specs into the resolved, clamped values the
+ * rest of the compositor reads.
+ *
+ * Running this once, after every config line has been read, is what makes a
+ * single-edge key beat the grouped key no matter which line came first.
+ * mango.set_config() writes a spec and calls this too, so a runtime change to
+ * borderpx still reaches the focus and urgent widths that inherit from it, and
+ * so the [0,200] clamp has exactly one home. */
+void resolve_border_widths(void) {
+	const struct client_bw border_default = client_bw_uniform(4);
+
+	config.borderpx =
+		resolve_border_spec(&config.borderpx_spec, &border_default);
+	config.focusborderpx =
+		resolve_border_spec(&config.focusborderpx_spec, &config.borderpx);
+	config.urgentborderpx =
+		resolve_border_spec(&config.urgentborderpx_spec, &config.borderpx);
+}
+
+/* Parse a grouped border-width value (`borderpx`, `focusborderpx`,
+ * `urgentborderpx`) into `spec`.
+ *
+ * Arity follows the CSS convention: 1 sets all four edges, 2 is vertical then
+ * horizontal, 4 is top right bottom left. Any other arity is an error. On
+ * error the spec is left untouched, so the key keeps its default, and the
+ * caller returns false so parse_config_file() prints the file and line. This
+ * mirrors how the animation_curve_* keys report a bad arity. */
+static bool parse_border_group(const char *key, const char *value,
+							   struct border_width_spec *spec) {
+	int32_t v[4];
+	int32_t num = parse_int_array(value, v, 4);
+	struct client_bw parsed;
+
+	if (num == 1) {
+		parsed = client_bw_uniform(v[0]);
+	} else if (num == 2) {
+		parsed = (struct client_bw){
+			.top = v[0], .right = v[1], .bottom = v[0], .left = v[1]};
+	} else if (num == 4) {
+		parsed = (struct client_bw){
+			.top = v[0], .right = v[1], .bottom = v[2], .left = v[3]};
+	} else {
+		fprintf(stderr,
+				"\033[1m\033[31m[ERROR]:\033[33m Failed to parse %s: %s "
+				"(expected 1, 2 or 4 integers)\n",
+				key, value);
+		return false;
+	}
+
+	spec->group = parsed;
+	spec->group_set = true;
+	return true;
+}
+
+/* Parse one single-edge border-width key (`borderpx_top` and its eleven
+ * siblings). These exist because Nix's flattenAttrs joins a nested attribute
+ * set with underscores, so a nested set produces exactly this form and the
+ * Nix module needs no new declarations. */
+static bool parse_border_edge(const char *key, const char *value,
+							  struct border_width_spec *spec, uint8_t bit) {
+	int32_t v[1];
+	int32_t num = parse_int_array(value, v, 1);
+
+	if (num != 1) {
+		fprintf(stderr,
+				"\033[1m\033[31m[ERROR]:\033[33m Failed to parse %s: %s "
+				"(expected a single integer)\n",
+				key, value);
+		return false;
+	}
+
+	switch (bit) {
+	case BW_EDGE_TOP:
+		spec->edge.top = v[0];
+		break;
+	case BW_EDGE_RIGHT:
+		spec->edge.right = v[0];
+		break;
+	case BW_EDGE_BOTTOM:
+		spec->edge.bottom = v[0];
+		break;
+	case BW_EDGE_LEFT:
+		spec->edge.left = v[0];
+		break;
+	default:
+		return false;
+	}
+	spec->edge_mask |= bit;
+	return true;
 }
 
 // 清理字符串中的不可见字符（包括 \r, \n, 空格等）
@@ -2097,7 +2321,77 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 	} else if (strcmp(key, "scratchpad_height_ratio") == 0) {
 		config->scratchpad_height_ratio = atof(value);
 	} else if (strcmp(key, "borderpx") == 0) {
-		config->borderpx = atoi(value);
+		if (!parse_border_group(key, value, &config->borderpx_spec)) {
+			return false;
+		}
+	} else if (strcmp(key, "focusborderpx") == 0) {
+		if (!parse_border_group(key, value, &config->focusborderpx_spec)) {
+			return false;
+		}
+	} else if (strcmp(key, "urgentborderpx") == 0) {
+		if (!parse_border_group(key, value, &config->urgentborderpx_spec)) {
+			return false;
+		}
+	} else if (strcmp(key, "borderpx_top") == 0) {
+		if (!parse_border_edge(key, value, &config->borderpx_spec,
+							   BW_EDGE_TOP)) {
+			return false;
+		}
+	} else if (strcmp(key, "borderpx_right") == 0) {
+		if (!parse_border_edge(key, value, &config->borderpx_spec,
+							   BW_EDGE_RIGHT)) {
+			return false;
+		}
+	} else if (strcmp(key, "borderpx_bottom") == 0) {
+		if (!parse_border_edge(key, value, &config->borderpx_spec,
+							   BW_EDGE_BOTTOM)) {
+			return false;
+		}
+	} else if (strcmp(key, "borderpx_left") == 0) {
+		if (!parse_border_edge(key, value, &config->borderpx_spec,
+							   BW_EDGE_LEFT)) {
+			return false;
+		}
+	} else if (strcmp(key, "focusborderpx_top") == 0) {
+		if (!parse_border_edge(key, value, &config->focusborderpx_spec,
+							   BW_EDGE_TOP)) {
+			return false;
+		}
+	} else if (strcmp(key, "focusborderpx_right") == 0) {
+		if (!parse_border_edge(key, value, &config->focusborderpx_spec,
+							   BW_EDGE_RIGHT)) {
+			return false;
+		}
+	} else if (strcmp(key, "focusborderpx_bottom") == 0) {
+		if (!parse_border_edge(key, value, &config->focusborderpx_spec,
+							   BW_EDGE_BOTTOM)) {
+			return false;
+		}
+	} else if (strcmp(key, "focusborderpx_left") == 0) {
+		if (!parse_border_edge(key, value, &config->focusborderpx_spec,
+							   BW_EDGE_LEFT)) {
+			return false;
+		}
+	} else if (strcmp(key, "urgentborderpx_top") == 0) {
+		if (!parse_border_edge(key, value, &config->urgentborderpx_spec,
+							   BW_EDGE_TOP)) {
+			return false;
+		}
+	} else if (strcmp(key, "urgentborderpx_right") == 0) {
+		if (!parse_border_edge(key, value, &config->urgentborderpx_spec,
+							   BW_EDGE_RIGHT)) {
+			return false;
+		}
+	} else if (strcmp(key, "urgentborderpx_bottom") == 0) {
+		if (!parse_border_edge(key, value, &config->urgentborderpx_spec,
+							   BW_EDGE_BOTTOM)) {
+			return false;
+		}
+	} else if (strcmp(key, "urgentborderpx_left") == 0) {
+		if (!parse_border_edge(key, value, &config->urgentborderpx_spec,
+							   BW_EDGE_LEFT)) {
+			return false;
+		}
 	} else if (strcmp(key, "group_bar_height") == 0) {
 		config->group_bar_height = atoi(value);
 	} else if (strcmp(key, "rootcolor") == 0) {
@@ -3999,7 +4293,7 @@ void override_config(void) {
 		CLAMP_FLOAT(config.scratchpad_width_ratio, 0.1f, 1.0f);
 	config.scratchpad_height_ratio =
 		CLAMP_FLOAT(config.scratchpad_height_ratio, 0.1f, 1.0f);
-	config.borderpx = CLAMP_INT(config.borderpx, 0, 200);
+	resolve_border_widths();
 	config.group_bar_height = CLAMP_INT(config.group_bar_height, 0, 500);
 	config.smartgaps = CLAMP_INT(config.smartgaps, 0, 1);
 	config.blur = CLAMP_INT(config.blur, 0, 1);
@@ -4136,7 +4430,13 @@ void set_value_default() {
 
 	config.idleinhibit_ignore_visible = 0;
 
-	config.borderpx = 4;
+	config.borderpx_spec = (struct border_width_spec){
+		.group = client_bw_uniform(4), .group_set = true};
+	config.focusborderpx_spec = (struct border_width_spec){0};
+	config.urgentborderpx_spec = (struct border_width_spec){0};
+	config.borderpx = client_bw_uniform(4);
+	config.focusborderpx = client_bw_uniform(4);
+	config.urgentborderpx = client_bw_uniform(4);
 	config.group_bar_height = 50;
 	config.overviewgappi = 5;
 	config.overviewgappo = 30;
@@ -4583,7 +4883,7 @@ void reapply_property(void) {
 	wl_list_for_each(c, &clients, link) {
 		if (c && !c->iskilling) {
 			if (!c->isnoborder && !c->isfullscreen) {
-				c->bw = client_bw_uniform(config.borderpx);
+				c->bw = config_border_reserved();
 			}
 			client_set_group_config(c);
 		}

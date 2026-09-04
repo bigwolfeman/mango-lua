@@ -7,7 +7,7 @@ Depends on L1-BW and L2-CONFIG.
 
 - [ ] G1: resolution lives in its own header, included after parse_config.h
   CHECK: ls src/deco/border.h && grep -c "deco/border.h" src/mango.c
-  EXPECT: 1
+  EXPECT: /^1\s*$/m
   EVIDENCE: pending
 
 - [ ] G2: reserved space is the max across states, so it cannot depend on focus
@@ -36,7 +36,7 @@ Depends on L1-BW and L2-CONFIG.
       either window's content origin by one pixel. Reserved space is the max
       across states; only the drawn width changes.
   CHECK: bash tools/gate-run.sh --conf tools/gate-conf/perstate.conf --out /tmp/gb6a.png --clients 2 >/dev/null 2>&1; bash tools/gate-run.sh --conf tools/gate-conf/perstate.conf --dispatch focusstack,1 --out /tmp/gb6b.png --clients 2 >/dev/null 2>&1; diff /tmp/gb6a.geom /tmp/gb6b.geom | grep -c "geom=" 
-  EXPECT: 0
+  EXPECT: /^0\s*$/m
   EVIDENCE: pending
 
 - [ ] G7: uniform configs still produce the baseline exactly
@@ -49,7 +49,7 @@ Depends on L1-BW and L2-CONFIG.
       which names a key in neither whitelist and passes a string where an
       integer is required
   CHECK: grep -c "border_width" README.md
-  EXPECT: 0
+  EXPECT: /^0\s*$/m
   EVIDENCE: pending
 
 <!--

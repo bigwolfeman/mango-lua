@@ -24,7 +24,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
 
 - [ ] G1: the canvas is its own translation unit with no compositor globals
   CHECK: ls src/draw/canvas.c src/draw/canvas.h && grep -c "canvas.c" meson.build
-  EXPECT: 1
+  EXPECT: /^1\s*$/m
   EVIDENCE: pending
 
 - [ ] G2: it holds no Lua and no compositor state, which is what lets it
