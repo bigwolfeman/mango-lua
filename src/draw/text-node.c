@@ -1,13 +1,13 @@
 #include "text-node.h"
 
+#include "cairo-node.h"
+
 #include <cairo.h>
-#include <drm_fourcc.h>
 #include <glib.h>
+#include <math.h>
 #include <pango/pangocairo.h>
 #include <stdlib.h>
 #include <string.h>
-#include <wayland-server-core.h>
-#include <wlr/interfaces/wlr_buffer.h>
 
 static GHashTable *font_desc_cache = NULL;
 
@@ -34,31 +34,6 @@ void mango_text_global_finish(void) {
 	}
 }
 
-static void text_buffer_destroy(struct wlr_buffer *wlr_buffer) {
-	struct mango_text_buffer *buf = wl_container_of(wlr_buffer, buf, base);
-	free(buf);
-}
-
-static bool text_buffer_begin_data_ptr_access(struct wlr_buffer *wlr_buffer,
-											  uint32_t flags, void **data,
-											  uint32_t *format,
-											  size_t *stride) {
-	(void)flags;
-	struct mango_text_buffer *buf = wl_container_of(wlr_buffer, buf, base);
-	*data = cairo_image_surface_get_data(buf->surface);
-	*format = DRM_FORMAT_ARGB8888;
-	*stride = cairo_image_surface_get_stride(buf->surface);
-	return true;
-}
-
-static void text_buffer_end_data_ptr_access(struct wlr_buffer *wlr_buffer) {}
-
-static const struct wlr_buffer_impl text_buffer_impl = {
-	.destroy = text_buffer_destroy,
-	.begin_data_ptr_access = text_buffer_begin_data_ptr_access,
-	.end_data_ptr_access = text_buffer_end_data_ptr_access,
-};
-
 MangoJumpLabel *mango_jump_label_node_create(struct wlr_scene_tree *parent,
 											 DecorateDrawData data) {
 	MangoJumpLabel *node = calloc(1, sizeof(*node));
@@ -70,6 +45,7 @@ MangoJumpLabel *mango_jump_label_node_create(struct wlr_scene_tree *parent,
 		free(node);
 		return NULL;
 	}
+	mango_cairo_node_init(&node->canvas, node->scene_buffer);
 
 	memcpy(node->fg_color, data.fg_color, sizeof(node->fg_color));
 	memcpy(node->bg_color, data.bg_color, sizeof(node->bg_color));
@@ -107,15 +83,7 @@ void mango_jump_label_node_destroy(MangoJumpLabel *node) {
 	if (!node)
 		return;
 
-	if (node->buffer) {
-		wlr_buffer_drop(&node->buffer->base);
-		node->buffer = NULL;
-	}
-
-	if (node->surface) {
-		cairo_surface_destroy(node->surface);
-		node->surface = NULL;
-	}
+	mango_cairo_node_clear(&node->canvas);
 
 	if (node->measure_layout)
 		g_object_unref(node->measure_layout);
@@ -180,21 +148,6 @@ static void get_text_pixel_size(MangoJumpLabel *node, const char *text,
 	pango_layout_get_pixel_size(node->measure_layout, out_w, out_h);
 }
 
-static void draw_rounded_rect(cairo_t *cr, double x, double y, double w,
-							  double h, double r) {
-	// 宽高非正时不绘制任何东西
-	if (w <= 0.0 || h <= 0.0)
-		return;
-
-	double degrees = G_PI / 180.0;
-	cairo_new_sub_path(cr);
-	cairo_arc(cr, x + w - r, y + r, r, -90 * degrees, 0 * degrees);
-	cairo_arc(cr, x + w - r, y + h - r, r, 0 * degrees, 90 * degrees);
-	cairo_arc(cr, x + r, y + h - r, r, 90 * degrees, 180 * degrees);
-	cairo_arc(cr, x + r, y + r, r, 180 * degrees, 270 * degrees);
-	cairo_close_path(cr);
-}
-
 void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 								  float scale) {
 	if (!node || !text)
@@ -248,18 +201,9 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 	get_text_pixel_size(node, text, scale, &text_pixel_w, &text_pixel_h);
 
 	if (text_pixel_w <= 0 || text_pixel_h <= 0) {
-		wlr_scene_buffer_set_buffer(node->scene_buffer, NULL);
-		if (node->buffer) {
-			wlr_buffer_drop(&node->buffer->base);
-			node->buffer = NULL;
-		}
-		if (node->surface) {
-			cairo_surface_destroy(node->surface);
-			node->surface = NULL;
-		}
+		mango_cairo_node_clear(&node->canvas);
 		node->logical_width = 0;
 		node->logical_height = 0;
-		wlr_scene_buffer_set_dest_size(node->scene_buffer, 0, 0);
 		return;
 	}
 
@@ -278,32 +222,15 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 	if (required_pixel_h < 1)
 		required_pixel_h = 1;
 
-	bool surface_size_changed = (!node->surface) ||
-								(node->surface_pixel_w != required_pixel_w) ||
-								(node->surface_pixel_h != required_pixel_h);
-
-	if (surface_size_changed) {
-		if (node->buffer) {
-			wlr_buffer_drop(&node->buffer->base);
-			node->buffer = NULL;
-		}
-		if (node->surface) {
-			cairo_surface_destroy(node->surface);
-			node->surface = NULL;
-		}
-
-		node->surface = cairo_image_surface_create(
-			CAIRO_FORMAT_ARGB32, required_pixel_w, required_pixel_h);
-		node->surface_pixel_w = required_pixel_w;
-		node->surface_pixel_h = required_pixel_h;
+	cairo_t *cr = mango_cairo_node_begin(&node->canvas, required_pixel_w,
+										 required_pixel_h);
+	if (!cr) {
+		// The dirty check above already recorded this render as done. Undo
+		// that so the next update retries instead of showing a stale label
+		// forever.
+		node->cached_scale = -1.0f;
+		return;
 	}
-
-	cairo_t *cr = cairo_create(node->surface);
-
-	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
-	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-	cairo_paint(cr);
-	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
 	double border = node->border_width * scale;
 	double bg_x = border;
@@ -337,7 +264,7 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 		cairo_set_source_rgba(cr, active_bg[0], active_bg[1], active_bg[2],
 							  active_bg[3]);
 		if (radius > 0.0) {
-			draw_rounded_rect(cr, bg_x, bg_y, bg_w, bg_h, radius);
+			mango_cairo_rounded_rect(cr, bg_x, bg_y, bg_w, bg_h, radius);
 			cairo_fill(cr);
 		} else {
 			cairo_rectangle(cr, bg_x, bg_y, bg_w, bg_h);
@@ -388,10 +315,10 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 			bh += by;
 			by = 0.0;
 		}
-		if (bx + bw > (double)node->surface_pixel_w)
-			bw = (double)node->surface_pixel_w - bx;
-		if (by + bh > (double)node->surface_pixel_h)
-			bh = (double)node->surface_pixel_h - by;
+		if (bx + bw > (double)node->canvas.pixel_width)
+			bw = (double)node->canvas.pixel_width - bx;
+		if (by + bh > (double)node->canvas.pixel_height)
+			bh = (double)node->canvas.pixel_height - by;
 		if (bw < 0.0)
 			bw = 0.0;
 		if (bh < 0.0)
@@ -402,7 +329,7 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 				double outer_radius = radius + half_lw;
 				if (outer_radius < 0.0)
 					outer_radius = 0.0;
-				draw_rounded_rect(cr, bx, by, bw, bh, outer_radius);
+				mango_cairo_rounded_rect(cr, bx, by, bw, bh, outer_radius);
 			} else {
 				cairo_rectangle(cr, bx, by, bw, bh);
 			}
@@ -410,29 +337,14 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 		}
 	}
 
-	cairo_surface_flush(node->surface);
 	cairo_destroy(cr);
-
-	if (node->buffer) {
-		wlr_buffer_drop(&node->buffer->base);
-		node->buffer = NULL;
-	}
-
-	struct mango_text_buffer *buf = calloc(1, sizeof(*buf));
-	if (!buf) {
-		return;
-	}
-	wlr_buffer_init(&buf->base, &text_buffer_impl, node->surface_pixel_w,
-					node->surface_pixel_h);
-	buf->surface = node->surface;
-	node->buffer = buf;
-
-	wlr_scene_buffer_set_buffer(node->scene_buffer, &buf->base);
 
 	node->logical_width = box_logical_w + 2 * node->border_width;
 	node->logical_height = box_logical_h + 2 * node->border_width;
-	wlr_scene_buffer_set_dest_size(node->scene_buffer, node->logical_width,
-								   node->logical_height);
+	// Every repaint clears and redraws the whole surface, so whole-buffer
+	// damage (NULL) is the honest region, not a shortcut.
+	mango_cairo_node_commit(&node->canvas, node->logical_width,
+							node->logical_height, scale, NULL);
 }
 
 void mango_jump_label_node_set_focus(MangoJumpLabel *node, bool focused) {
@@ -458,6 +370,7 @@ MangoGroupBar *mango_group_bar_create(void *cdata, uint32_t type,
 		free(mangobar);
 		return NULL;
 	}
+	mango_cairo_node_init(&mangobar->canvas, mangobar->scene_buffer);
 
 	memcpy(mangobar->fg_color, data.fg_color, sizeof(mangobar->fg_color));
 	memcpy(mangobar->bg_color, data.bg_color, sizeof(mangobar->bg_color));
@@ -503,15 +416,8 @@ void mango_group_bar_destroy(MangoGroupBar *node) {
 	if (!node)
 		return;
 
-	if (node->buffer) {
-		wlr_buffer_drop(&node->buffer->base);
-		node->buffer = NULL;
-	}
+	mango_cairo_node_clear(&node->canvas);
 
-	if (node->surface) {
-		cairo_surface_destroy(node->surface);
-		node->surface = NULL;
-	}
 	if (node->measure_surface) {
 		cairo_surface_destroy(node->measure_surface);
 		node->measure_surface = NULL;
@@ -534,7 +440,7 @@ void mango_group_bar_destroy(MangoGroupBar *node) {
 }
 
 void mango_group_bar_set_size(MangoGroupBar *node, int32_t width,
-							  int32_t height) {
+							  int32_t height, float scale) {
 	if (!node)
 		return;
 
@@ -542,17 +448,24 @@ void mango_group_bar_set_size(MangoGroupBar *node, int32_t width,
 		width = 0;
 	if (height < 0)
 		height = 0;
+	if (scale <= 0.0f)
+		scale = 1.0f;
 
-	if (node->target_width == width && node->target_height == height)
+	// The output scale is part of the identity of the rasterised surface: a
+	// move to a monitor with a different scale changes it without changing
+	// the size. Re-render on either. Taking the scale from the caller is the
+	// point — reading a remembered one here is what went stale across a
+	// cross-monitor move.
+	if (node->target_width == width && node->target_height == height &&
+		node->last_scale == scale)
 		return;
 
 	node->target_width = width;
 	node->target_height = height;
 
 	const char *redraw_text = node->last_text ? node->last_text : "";
-	float redraw_scale = node->last_scale > 0.0f ? node->last_scale : 1.0f;
 
-	mango_group_bar_update(node, redraw_text, redraw_scale);
+	mango_group_bar_update(node, redraw_text, scale);
 }
 
 void mango_group_bar_update(MangoGroupBar *node, const char *text,
@@ -616,18 +529,9 @@ void mango_group_bar_update(MangoGroupBar *node, const char *text,
 	node->cached_focused = node->focused;
 
 	if (node->target_width <= 0 || node->target_height <= 0) {
-		wlr_scene_buffer_set_buffer(node->scene_buffer, NULL);
-		if (node->buffer) {
-			wlr_buffer_drop(&node->buffer->base);
-			node->buffer = NULL;
-		}
-		if (node->surface) {
-			cairo_surface_destroy(node->surface);
-			node->surface = NULL;
-		}
+		mango_cairo_node_clear(&node->canvas);
 		node->logical_width = 0;
 		node->logical_height = 0;
-		wlr_scene_buffer_set_dest_size(node->scene_buffer, 0, 0);
 		return;
 	}
 
@@ -655,31 +559,14 @@ void mango_group_bar_update(MangoGroupBar *node, const char *text,
 	if (required_pixel_h < 1)
 		required_pixel_h = 1;
 
-	bool surface_size_changed = (!node->surface) ||
-								(node->surface_pixel_w != required_pixel_w) ||
-								(node->surface_pixel_h != required_pixel_h);
-
-	if (surface_size_changed) {
-		if (node->buffer) {
-			wlr_buffer_drop(&node->buffer->base);
-			node->buffer = NULL;
-		}
-		if (node->surface) {
-			cairo_surface_destroy(node->surface);
-			node->surface = NULL;
-		}
-		node->surface = cairo_image_surface_create(
-			CAIRO_FORMAT_ARGB32, required_pixel_w, required_pixel_h);
-		node->surface_pixel_w = required_pixel_w;
-		node->surface_pixel_h = required_pixel_h;
+	cairo_t *cr = mango_cairo_node_begin(&node->canvas, required_pixel_w,
+										 required_pixel_h);
+	if (!cr) {
+		// The dirty check above already recorded this render as done. Undo
+		// that so the next update retries.
+		node->cached_scale = -1.0f;
+		return;
 	}
-
-	cairo_t *cr = cairo_create(node->surface);
-
-	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
-	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-	cairo_paint(cr);
-	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
 	double bg_x = border_phys;
 	double bg_y = border_phys;
@@ -712,7 +599,7 @@ void mango_group_bar_update(MangoGroupBar *node, const char *text,
 		cairo_set_source_rgba(cr, active_bg[0], active_bg[1], active_bg[2],
 							  active_bg[3]);
 		if (radius > 0.0) {
-			draw_rounded_rect(cr, bg_x, bg_y, bg_w, bg_h, radius);
+			mango_cairo_rounded_rect(cr, bg_x, bg_y, bg_w, bg_h, radius);
 			cairo_fill(cr);
 		} else {
 			cairo_rectangle(cr, bg_x, bg_y, bg_w, bg_h);
@@ -782,10 +669,10 @@ void mango_group_bar_update(MangoGroupBar *node, const char *text,
 			bh += by;
 			by = 0.0;
 		}
-		if (bx + bw > (double)node->surface_pixel_w)
-			bw = (double)node->surface_pixel_w - bx;
-		if (by + bh > (double)node->surface_pixel_h)
-			bh = (double)node->surface_pixel_h - by;
+		if (bx + bw > (double)node->canvas.pixel_width)
+			bw = (double)node->canvas.pixel_width - bx;
+		if (by + bh > (double)node->canvas.pixel_height)
+			bh = (double)node->canvas.pixel_height - by;
 		if (bw < 0.0)
 			bw = 0.0;
 		if (bh < 0.0)
@@ -796,7 +683,7 @@ void mango_group_bar_update(MangoGroupBar *node, const char *text,
 				double outer_radius = radius + half_lw;
 				if (outer_radius < 0.0)
 					outer_radius = 0.0;
-				draw_rounded_rect(cr, bx, by, bw, bh, outer_radius);
+				mango_cairo_rounded_rect(cr, bx, by, bw, bh, outer_radius);
 			} else {
 				cairo_rectangle(cr, bx, by, bw, bh);
 			}
@@ -804,29 +691,14 @@ void mango_group_bar_update(MangoGroupBar *node, const char *text,
 		}
 	}
 
-	cairo_surface_flush(node->surface);
 	cairo_destroy(cr);
-
-	if (node->buffer) {
-		wlr_buffer_drop(&node->buffer->base);
-		node->buffer = NULL;
-	}
-
-	struct mango_text_buffer *buf = calloc(1, sizeof(*buf));
-	if (!buf)
-		return;
-
-	wlr_buffer_init(&buf->base, &text_buffer_impl, node->surface_pixel_w,
-					node->surface_pixel_h);
-	buf->surface = node->surface;
-	node->buffer = buf;
-
-	wlr_scene_buffer_set_buffer(node->scene_buffer, &buf->base);
 
 	node->logical_width = node->target_width;
 	node->logical_height = node->target_height;
-	wlr_scene_buffer_set_dest_size(node->scene_buffer, node->logical_width,
-								   node->logical_height);
+	// The whole surface is cleared and redrawn above, so whole-buffer damage
+	// (NULL) is the true region.
+	mango_cairo_node_commit(&node->canvas, node->logical_width,
+							node->logical_height, scale, NULL);
 }
 
 void mango_group_bar_set_focus(MangoGroupBar *node, bool focused) {

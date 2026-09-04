@@ -530,7 +530,10 @@ void global_draw_group_bar(Client *c, int32_t x, int32_t y, int32_t width,
 		return;
 
 	wlr_scene_node_set_position(&c->group_bar->scene_buffer->node, x, y);
-	mango_group_bar_set_size(c->group_bar, width, height);
+	// The live output scale, not a scale the bar remembered from whichever
+	// monitor it was last drawn on (research D-14, defect 2).
+	mango_group_bar_set_size(c->group_bar, width, height,
+							 c->mon ? c->mon->wlr_output->scale : 1.0f);
 }
 
 void client_draw_split_border(Client *c, bool hit_no_border,
