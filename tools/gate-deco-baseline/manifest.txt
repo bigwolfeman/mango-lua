@@ -1,0 +1,12 @@
+groupbar sha256=0ea90123232db990a3540b0ee1b44040590a50f6d4b9e8dbbcde476c94998a0a
+groupbar decoration-pixels=24165
+groupbar   client gate-2 xwl=0 focus=1 geom=20,60+1240x640
+groupbar   client gate-1 xwl=0 focus=0 geom=735,20+525x680
+groupbar-focus sha256=6a3e14e5f8c57fe144544293896ca6e88bf1b0ada5b2db3aa3fbaa8a6a587526
+groupbar-focus decoration-pixels=24165
+groupbar-focus   client gate-2 xwl=0 focus=0 geom=20,60+1240x640
+groupbar-focus   client gate-1 xwl=0 focus=1 geom=20,60+1240x640
+jumplabel sha256=c8c93be22f31bd2803ecdb98fe18e8c1e1b7467b10708556cd472b1e5ca7fb4b
+jumplabel decoration-pixels=2385
+jumplabel   client gate-2 xwl=0 focus=1 geom=45,30+675x660
+jumplabel   client gate-1 xwl=0 focus=0 geom=725,30+510x660

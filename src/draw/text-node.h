@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <wlr/types/wlr_scene.h>
 
+#include "cairo-node.h"
+
 // 原有结构体，假设已存在
 typedef struct {
 	float fg_color[4];
@@ -22,15 +24,9 @@ typedef struct {
 	const char *font_desc;
 } DecorateDrawData;
 
-struct mango_text_buffer {
-	struct wlr_buffer base;
-	cairo_surface_t *surface;
-};
 typedef struct {
 	struct wlr_scene_buffer *scene_buffer;
-	struct mango_text_buffer *buffer;
-	cairo_surface_t *surface;
-	int surface_pixel_w, surface_pixel_h;
+	MangoCairoNode canvas;
 
 	float fg_color[4];
 	float bg_color[4];
@@ -74,9 +70,7 @@ typedef struct {
 typedef struct {
 	uint32_t type; // must at first in struct
 	struct wlr_scene_buffer *scene_buffer;
-	struct mango_text_buffer *buffer;
-	cairo_surface_t *surface;
-	int surface_pixel_w, surface_pixel_h;
+	MangoCairoNode canvas;
 	void *node_data; // 存储窗口指针
 
 	// 初始配置
@@ -149,7 +143,7 @@ MangoGroupBar *mango_group_bar_create(void *cdata, uint32_t type,
 									  int32_t height);
 void mango_group_bar_destroy(MangoGroupBar *node);
 void mango_group_bar_set_size(MangoGroupBar *node, int32_t width,
-							  int32_t height);
+							  int32_t height, float scale);
 void mango_group_bar_update(MangoGroupBar *node, const char *text, float scale);
 
 void mango_jump_label_node_set_focus(MangoJumpLabel *node, bool focused);
