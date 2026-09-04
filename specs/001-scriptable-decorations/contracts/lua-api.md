@@ -1,0 +1,264 @@
+# Contract: Lua API surface
+
+**Feature**: `001-scriptable-decorations` | **Date**: 2026-09-04
+
+> **On the template's REST/OpenAPI instruction.** This feature has no network
+> surface, no request/response cycle, and no serialisation boundary. Its public
+> contract is the `mango.*` table exposed to `~/.config/mango/lua/init.lua`, and
+> the compositor's stability obligations attach to that. Writing an OpenAPI
+> document here would be a decorative artifact describing something that does not
+> exist. The two real contracts are this file and `config-keys.md`.
+
+Stability: **unstable** until the shape settles, per the spec's Assumptions. Every
+entry below is new or changed by this feature; the existing 39 entries are
+untouched except where noted.
+
+---
+
+## 1. Breaking change: `mango.on`
+
+### Before
+
+```lua
+mango.on(event, fn)   -- returns nil; replaces any previous handler for `event`
+```
+
+### After
+
+```lua
+handle = mango.on(event, fn)   -- returns an opaque handle; ADDS a handler
+mango.off(handle)              -- removes that handler; returns true, or false if stale
+```
+
+**Semantics**
+
+- Handlers fire in registration order.
+- Each handler runs under its own `lua_pcall`. **An error in one handler does not
+  prevent later handlers from running**, and is logged with the event name.
+- At most 16 handlers per event. The 17th prints
+  `[lua] on: all 16 handler slots for '<event>' in use`, returns `nil`, and
+  registers nothing — matching how `mango.timer` reports slot exhaustion.
+- `handle` is opaque. It encodes a slot and a generation. Do not do arithmetic on
+  it. It is meaningless after a config reload.
+- `mango.off` on a stale or already-removed handle returns `false` and does nothing.
+  It never removes an unrelated handler.
+
+**Migration.** The idiom `mango.on(event, function() end)` used to unregister. It no
+longer does; it adds a permanent no-op handler. Replace with:
+
+```lua
+local h = mango.on("on_rule", on_restore_rule)
+-- later
+mango.off(h)
+```
+
+Shipped assets are converted in the same change. Three sites in
+`assets/plugins/session.lua` and, outside the repository, four sites in the
+operator's own `init.lua`.
+
+**Two bugs this repairs.** `assets/util/rules.lua` and `assets/plugins/session.lua`
+both register `on_rule`; `assets/util/spawn_target.lua` and `session.lua` both
+register `on_client_map`. Under the old semantics whichever loaded last silently
+unregistered the other, and load order is raw readdir order.
+
+### `on_rule` with multiple handlers
+
+`on_rule` is the only event whose return value the compositor consumes. With several
+handlers:
+
+- Every handler runs and may return an override table or `nil`.
+- Tables are **merged field by field**; a later handler's field wins.
+- `geom` and `float_geom` are **replaced whole**, not deep-merged. A partial
+  geometry table from a later handler replaces the earlier one entirely.
+- The merged result is applied once, producing one `setmon()` and one `arrange()`
+  regardless of handler count.
+
+---
+
+## 2. New event
+
+```lua
+mango.on("on_client_resize", function(client) ... end)
+```
+
+Fires when a client's geometry has settled, **not** during motion. Rate-limited in
+C. A handler cannot be called more than once per settle regardless of how many
+frames the motion spanned.
+
+---
+
+## 3. `mango.deco` — decorations
+
+### `mango.deco.attach(client, spec) -> handle | nil, err`
+
+`client` is a client handle from `mango.get_clients()` or a hook argument.
+
+`spec` fields:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `anchor` | `"top"`, `"right"`, `"bottom"`, `"left"`, `"overlay"` | required | Where it sits relative to the window. |
+| `extent` | number | required | Thickness along the anchored axis, logical pixels. |
+| `standoff` | number | `0` | Gap between the window edge and the decoration. |
+| `layer` | `"below"`, `"above"` | `"below"` | Behind or over window content. |
+| `stretch` | `"none"`, `"x"`, `"y"`, `"both"` | `"none"` | Axes along which the node may be scaled without repainting. |
+| `min_w`, `min_h` | number | `0` | Below this, stretching is replaced by a repaint. |
+| `paint` | function | required | `paint(cr, w, h, state)`. See §4. |
+| `settle` | table | `nil` | `{duration=, delay=, curve={a,b,c,d}}`, overriding the global settle keys. |
+| `on_click`, `on_enter`, `on_leave` | function | `nil` | **Accepted and rejected.** See below. |
+
+**Pointer interaction is not implemented in this release.** These three fields are
+part of the documented shape so that adding interaction later is additive rather
+than a redesign. Supplying one produces
+`nil, "on_click: pointer interaction not yet supported"` from `attach`. It is
+rejected explicitly, never silently ignored.
+
+**`layer = "above"` decorations are hidden while the window is fullscreen.** This is
+unconditional and not overridable in this release.
+
+### `mango.deco.detach(handle) -> boolean`
+
+Removes the decoration. Returns `false` for a stale handle.
+
+### `mango.deco.redraw(handle) -> boolean`
+
+Marks the decoration dirty. The paint callback runs on the next frame, subject to
+the per-frame budget.
+
+### `mango.deco.damage(handle, x, y, w, h) -> boolean`
+
+As `redraw`, but only the given rectangle is repainted and damaged. Coordinates are
+in the decoration's logical space.
+
+### Lifetime
+
+A decoration is destroyed when its client is destroyed, when `detach` is called, or
+**on config reload**. Reload destroys every decoration; the new script re-creates
+what it wants. A handle held across a reload is stale and every call on it returns
+`false` or `nil, "stale handle"`.
+
+---
+
+## 4. The paint callback
+
+```lua
+paint = function(cr, w, h, state) ... end
+```
+
+- `cr` is a drawing context, valid **only for the duration of this call**. Storing
+  it and using it later raises `"cairo context used outside its paint callback"`.
+- `w`, `h` are the decoration's size in **logical** pixels. The context is already
+  scaled for the output, so a script never multiplies by scale itself.
+- `state` is a table: `{ focused = bool, urgent = bool, fullscreen = bool,
+  floating = bool, maximized = bool }`.
+
+**Error behaviour.** The callback runs under `lua_pcall` with a traceback handler.
+On error the compositor logs once (rate-limited), **leaves the previously drawn
+pixels in place**, and continues. It does not clear the decoration, because a blank
+decoration is indistinguishable from one the author deliberately removed. After 10
+consecutive failures the decoration's callback is disabled and a single message is
+logged.
+
+**Forbidden inside paint.** Calls that mutate compositor scene or layout state
+raise an error rather than being silently dropped: `mango.focus`, `mango.set_tags`,
+`mango.resize`, `mango.close`, `mango.view_tag`, `mango.set_floating`,
+`mango.set_fullscreen`, `mango.set_layout`, `mango.move_to_monitor`,
+`mango.set_master`, `mango.swap_clients`, `mango.insert_after`, `mango.dispatch`,
+`mango.spawn`. Pure queries remain allowed. The reason is concrete: the render loop
+iterates clients with `wl_list_for_each`, not the `_safe` variant, so a
+script-triggered destroy from inside paint is a use-after-free of the iterator.
+
+---
+
+## 5. Drawing context methods
+
+All coordinates are numbers (doubles). Every method returns the context, so calls
+chain.
+
+**Path**: `move_to(x,y)`, `line_to(x,y)`, `rel_line_to(dx,dy)`,
+`arc(xc,yc,r,a1,a2)`, `arc_negative(xc,yc,r,a1,a2)`, `rectangle(x,y,w,h)`,
+`close_path()`, `new_sub_path()`, `new_path()`
+
+**Paint**: `fill()`, `fill_preserve()`, `stroke()`, `stroke_preserve()`,
+`clip()`, `clip_preserve()`, `reset_clip()`, `paint()`, `paint_with_alpha(a)`,
+`mask(pattern)`
+
+**Source**: `set_source_rgba(r,g,b,a)`, `set_source(pattern)`
+
+**State**: `save()`, `restore()`, `set_line_width(w)`, `set_line_cap(s)`,
+`set_line_join(s)`, `set_dash(table, offset)`, `set_operator(s)`,
+`set_antialias(s)`
+
+**Transform**: `translate(tx,ty)`, `scale(sx,sy)`, `rotate(a)`,
+`transform(matrix_or_six_numbers)`, `identity_matrix()`
+
+`transform` accepts either a matrix object or six numbers
+`(xx, yx, xy, yy, x0, y0)`, because the vendored shape library passes a matrix
+while hand-written scripts find six numbers easier.
+
+**`save`/`restore` are checked.** An unbalanced `restore` raises
+`"restore without matching save"`. Leftover saves are unwound after the callback
+returns. This exists because an over-restore otherwise latches the context into an
+error state where **every subsequent operation is silently ignored and cannot be
+reset**, producing a blank decoration with no diagnostic.
+
+Enum-valued setters take strings, mapped in C: `set_line_cap("butt"|"round"|
+"square")`, `set_line_join("miter"|"round"|"bevel")`, `set_operator("over"|
+"source"|"in"|"out"|"atop"|"clear"|"add"|"multiply"|"screen")`,
+`set_antialias("default"|"none"|"gray"|"subpixel"|"best")`. An unrecognised string
+raises.
+
+**Not exposed**: `cairo_create` and surface objects. Exposing them would let a
+script allocate arbitrary image surfaces inside the compositor process. Where a
+surface is genuinely needed, a narrow entry point does the work in C.
+
+---
+
+## 6. Patterns
+
+```lua
+p = mango.deco.pattern.solid(r, g, b, a)
+p = mango.deco.pattern.linear(x0, y0, x1, y1)
+p = mango.deco.pattern.radial(cx0, cy0, r0, cx1, cy1, r1)
+p:add_color_stop(offset, r, g, b, a)
+p:set_extend("none"|"repeat"|"reflect"|"pad")
+```
+
+Pattern objects are garbage-collected. `cr:set_source(p)` and `cr:mask(p)` take
+their own reference, so a pattern stays valid after use.
+
+---
+
+## 7. Shapes
+
+```lua
+local shape = require("mango.deco.shape")
+shape.rounded_rect(cr, w, h, radius)
+shape.octogon(cr, w, h, corner_radius)
+shape.hexagon(cr, w, h)
+-- ... 23 shape functions total
+shape.transform(shape.hexagon):translate(10, 0):rotate(math.pi/4)(cr, w, h)
+```
+
+Ported from AwesomeWM `lib/gears/shape.lua` under GPL-2.0-or-later. Every function
+takes the context first, then width and height, then shape-specific parameters, and
+**appends to the current path without painting** — the caller chooses `fill`,
+`stroke`, or `clip`.
+
+**One documented exception**: `shape.radial_progress` paints directly, with ten
+`stroke` calls. This is inherited from upstream and is noted rather than silently
+inconsistent.
+
+---
+
+## 8. Config keys reachable from Lua
+
+`mango.get_config` and `mango.set_config` gain the border and settle keys from
+`config-keys.md`. Per-edge values are read and written as four separate keys
+(`borderpx_top` and siblings) rather than as a table, so the existing flat
+`strcmp` chain and the return type of `get_config` are unchanged.
+
+**A pre-existing defect is fixed as part of this**: `mango.set_config` currently
+bypasses both the `0..200` clamp and `reapply_property()`, so a value set from Lua
+is unclamped and existing windows never pick it up. Both are corrected for every
+key on that path, not only the new ones.

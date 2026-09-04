@@ -42,7 +42,7 @@ pangocairo_dep = dependency('pangocairo')
 
 # Lua scripting — prefer LuaJIT, fall back to Lua 5.4
 lua_plugin_opt = get_option('lua_plugin')
-luajit_dep = dependency('luajit', required : false)
+luajit_dep = dependency('luajit', version : '>=2.1', required : false)
 if lua_plugin_opt.disabled()
   lua_dep = []
   lua_found = false

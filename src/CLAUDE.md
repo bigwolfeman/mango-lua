@@ -1,11 +1,24 @@
 # MangoWC src/ — Architecture Notes
 
 ## Single Translation Unit Pattern
-ALL .h files under src/ are `#include`d directly into `mango.c`. There is NO
-separate compilation of these headers. Never create .c files here — use .h only.
-The build system only compiles `src/mango.c` (plus `common/util.c`,
-`common/json_mini.c`, and `ext-protocol/wlr_ext_workspace_v1.c` for separate
-reasons).
+Almost every .h file under src/ is `#include`d directly into `mango.c`, and
+those headers are not separately compiled. A header in that set can reach
+`mango.c`'s statics (`clients`, `fstack`, `mons`, `selmon`, `layouts[]`); a
+separately compiled .c cannot, including not being able to see `lua_State *L`.
+
+The build compiles exactly four translation units (see `meson.build`):
+
+| File | Why it is separate |
+|---|---|
+| `src/mango.c` | the compositor, with the header set inlined |
+| `src/common/util.c` | leaf helpers with no compositor state |
+| `src/common/json_mini.c` | leaf JSON writer, plus the Lua 5.2 aux shims |
+| `src/draw/text-node.c` | self-contained Cairo drawing on a `wlr_buffer` |
+
+`src/draw/` is the established home for drawing code that stands on its own.
+Prefer adding a translation unit there over growing `mango.c`, so an upstream
+rebase conflicts at a named call site rather than inside the main file. Add a
+new .h to the inlined set only when it genuinely needs the statics.
 
 ## Include order in mango.c
 1. System headers (wlr, wayland, xkb, etc.)
