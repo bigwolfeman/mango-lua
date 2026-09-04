@@ -127,8 +127,20 @@ the per-frame budget.
 
 ### `mango.deco.damage(handle, x, y, w, h) -> boolean`
 
-As `redraw`, but only the given rectangle is repainted and damaged. Coordinates are
-in the decoration's logical space.
+As `redraw`, but only the given rectangle is **damaged**. Coordinates are in the
+decoration's logical space.
+
+**Corrected 2026-09-04 during implementation.** This originally said the
+rectangle is "repainted and damaged". Only the damage half is achievable. The
+paint callback is a Lua closure, and C cannot re-run part of a closure: there is
+no way to ask a script to redraw only its top-left corner. The callback is
+therefore invoked for the whole surface exactly as `redraw` does, and the
+rectangle narrows the buffer upload and the compositing step.
+
+That is still worth having — it is the difference between uploading a 24px strip
+and a whole window-width buffer every frame — but it is not a saving in script
+time, and a script author budgeting on "only my damaged region gets painted"
+would be budgeting against something the implementation cannot provide.
 
 ### Lifetime
 

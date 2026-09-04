@@ -150,6 +150,7 @@ executable('mango',
   'src/common/util.c',
   'src/common/json_mini.c',
   'src/draw/cairo-node.c',
+  'src/draw/canvas.c',
   'src/draw/text-node.c',
 
   wayland_sources,

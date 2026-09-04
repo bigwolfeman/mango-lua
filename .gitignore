@@ -16,3 +16,6 @@ tools/probe/curve-spliced.inc
 
 # per-agent git worktrees created by the Claude Code harness
 .claude/worktrees/
+
+# Rust build tree for the mango-ui daemon; large, and root-owned in places
+ui/target/

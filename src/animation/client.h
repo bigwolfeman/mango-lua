@@ -978,6 +978,7 @@ void client_apply_clip(Client *c, float factor) {
 		client_draw_border(c, offsets);
 		client_draw_shadow(c, offsets);
 		client_draw_groupbar(c, offsets);
+		client_draw_decorations(c, offsets);
 		client_draw_blur(c, surface_clip_offset);
 		client_draw_shield(c, surface_clip_offset);
 
@@ -1011,6 +1012,7 @@ void client_apply_clip(Client *c, float factor) {
 		current_corner_location = set_client_corner_location(c);
 		client_draw_shadow(c, offsets);
 		client_draw_groupbar(c, offsets);
+		client_draw_decorations(c, offsets);
 		client_draw_blur(c, surface_clip_offset);
 		client_draw_shield(c, surface_clip_offset);
 
@@ -1058,6 +1060,7 @@ void client_apply_clip(Client *c, float factor) {
 	current_corner_location = set_client_corner_location(c);
 	client_draw_shadow(c, offsets);
 	client_draw_groupbar(c, offsets);
+	client_draw_decorations(c, offsets);
 	client_draw_shield(c, surface_clip_offset);
 	client_draw_blur(c, surface_clip_offset);
 
@@ -1462,6 +1465,7 @@ void resize(Client *c, struct wlr_box geo, int32_t interact) {
 		client_draw_border(c, offsets);
 		client_get_clip(c, &clip);
 		client_draw_groupbar(c, offsets);
+		client_draw_decorations(c, offsets);
 		client_draw_shadow(c, offsets);
 
 		struct ivec2 surface_clip_offset = clip_to_hide(c, &clip, offsets);

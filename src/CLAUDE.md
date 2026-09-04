@@ -6,13 +6,15 @@ those headers are not separately compiled. A header in that set can reach
 `mango.c`'s statics (`clients`, `fstack`, `mons`, `selmon`, `layouts[]`); a
 separately compiled .c cannot, including not being able to see `lua_State *L`.
 
-The build compiles exactly four translation units (see `meson.build`):
+The build compiles exactly six translation units (see `meson.build`):
 
 | File | Why it is separate |
 |---|---|
 | `src/mango.c` | the compositor, with the header set inlined |
 | `src/common/util.c` | leaf helpers with no compositor state |
 | `src/common/json_mini.c` | leaf JSON writer, plus the Lua 5.2 aux shims |
+| `src/draw/cairo-node.c` | Cairo surface published on a `wlr_scene_buffer` |
+| `src/draw/canvas.c` | script-driven drawing surface built on cairo-node |
 | `src/draw/text-node.c` | self-contained Cairo drawing on a `wlr_buffer` |
 
 `src/draw/` is the established home for drawing code that stands on its own.
@@ -27,9 +29,12 @@ new .h to the inlined set only when it genuinely needs the statics.
 4. Macros, enums, struct declarations (Client, Monitor, Layout, Pertag...)
 5. Static global variables (`clients`, `fstack`, `mons`, `selmon`, etc.)
 6. `client/client.h` — client helper inline functions
-7. `config/preset.h`, `config/parse_config.h`, then `deco/border.h`
+7. `config/preset.h`, `config/parse_config.h`, then `deco/border.h`, then
+   `deco/decoration.h`
    — border.h resolves per-state widths and corner radii and reads
-   `config`, so it must follow parse_config.h
+   `config`, so it must follow parse_config.h. decoration.h follows border.h
+   and must precede `animation/client.h`, which calls
+   `client_draw_decorations()` from all four sites of the draw chain.
 8. `Pertag` struct definition (between client.h and parse_config.h)
 9. `animation/*.h`, `dispatch/bind_define.h`
 10. **`#ifdef LUA_PLUGIN` forward-decl of `static lua_State *L;`** — must be BEFORE ext-protocol/all.h so dwl-ipc.h can reference it
@@ -40,6 +45,26 @@ new .h to the inlined set only when it genuinely needs the statics.
     references the Lua `L` state, and lua_plugin.h forward-declares
     `ui_register_lua_api` / `ui_client_init` / `ui_client_shutdown` which
     ui_client.h defines.
+
+## Decorations (deco/decoration.h + draw/canvas.c)
+- `MangoCanvas` (`src/draw/canvas.{c,h}`) is a paint callback on a
+  `MangoCairoNode`. No Lua, no compositor globals, own translation unit.
+  Explicit dirtying only: **no `cached_*` shadow copies**, because a canvas's
+  inputs are script closure state C cannot hash.
+- `Decoration` (`src/deco/decoration.h`) anchors a canvas to a `Client`.
+  Geometry is derived per frame from `c->animation.current`, so decorations
+  follow motion with no script involvement.
+- `Client.deco_below` / `Client.deco_above` are scene trees created in
+  `mapnotify()` straddling `c->scene_surface`. `deco_above` is hidden while
+  fullscreen; `deco_below` follows `c->fake_no_border` and `c->isfullscreen`,
+  the flags `client_draw_border()` settles.
+- Decoration scene buffers set `point_accepts_input` to a function returning
+  false. Without it an `above` decoration swallows every click meant for the
+  window; `tools/probe/deco-canvas.sh` measures this both ways.
+- Teardown: `decoration_destroy_all(c)` in `unmapnotify()` **before**
+  `wlr_scene_node_destroy(&c->scene->node)`, and again in `destroynotify()`.
+  The unmap call is load-bearing: without it destroynotify walks freed scene
+  nodes, which ASan reports as a SEGV in `wlr_scene_node_destroy`.
 
 ## Lua Plugin (lua_plugin.h)
 - `lua_plugin_init()` called at end of `setup()`

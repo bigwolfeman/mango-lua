@@ -99,6 +99,7 @@
 #include <xcb/xcb_icccm.h>
 #endif
 #include "common/util.h"
+#include "draw/canvas.h"
 #include "draw/text-node.h"
 #ifdef LUA_PLUGIN
 #include <lauxlib.h>
@@ -378,6 +379,12 @@ struct Client {
 	struct wlr_scene_tree *overview_scene_surface;
 	MangoJumpLabel *jump_label_node;
 	MangoGroupBar *group_bar;
+	/* Script-drawn decorations straddle the client's own content: deco_below
+	 * sits directly under scene_surface, deco_above directly over it. Both
+	 * are created in mapnotify() and die with the client's scene tree. */
+	struct wlr_scene_tree *deco_below;
+	struct wlr_scene_tree *deco_above;
+	struct wl_list decorations; /* Decoration.link, see deco/decoration.h */
 	struct wl_list link;
 	struct wl_list flink;
 	struct wl_list fadeout_link;
@@ -1153,6 +1160,7 @@ struct Pertag {
 };
 #include "config/parse_config.h"
 #include "deco/border.h"
+#include "deco/decoration.h"
 
 static struct wl_signal mango_print_status;
 
@@ -3781,6 +3789,7 @@ createnotify(struct wl_listener *listener, void *data) {
 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
 	c->surface.xdg = toplevel->base;
 	c->bw = config_border_reserved();
+	wl_list_init(&c->decorations);
 
 	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
 	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
@@ -4105,6 +4114,12 @@ destroynotify(struct wl_listener *listener, void *data) {
 		lua_fire_destroy_hook(_appid_buf, _title_buf, _pid);
 	}
 #endif
+	/* T053. Normally a no-op: unmapnotify already emptied the list. It is
+	 * here for the client that is destroyed without ever having been
+	 * unmapped, and because a Decoration outliving the Client it points at
+	 * is exactly the use-after-free the draw loop's non-_safe
+	 * wl_list_for_each would then read. */
+	decoration_destroy_all(c);
 	wl_list_remove(&c->destroy.link);
 	wl_list_remove(&c->set_title.link);
 	wl_list_remove(&c->fullscreen.link);
@@ -5004,6 +5019,15 @@ mapnotify(struct wl_listener *listener, void *data) {
 	c->shield->node.data = c;
 	wlr_scene_node_lower_to_bottom(&c->shield->node);
 	wlr_scene_node_set_enabled(&c->shield->node, false);
+
+	/* Script decorations straddle the window's own content. Both trees are
+	 * placed against scene_surface explicitly rather than by creation order,
+	 * because every lower_to_bottom above reorders this tree and a later one
+	 * would otherwise decide where they sit. */
+	c->deco_below = wlr_scene_tree_create(c->scene);
+	c->deco_above = wlr_scene_tree_create(c->scene);
+	wlr_scene_node_place_below(&c->deco_below->node, &c->scene_surface->node);
+	wlr_scene_node_place_above(&c->deco_above->node, &c->scene_surface->node);
 
 	if (config.new_is_master && selmon && !is_scroller_layout(selmon))
 		// tile at the top
@@ -7075,6 +7099,13 @@ void unmapnotify(struct wl_listener *listener, void *data) {
 		c->group_bar = NULL;
 	}
 
+	/* Ahead of wlr_scene_node_destroy(&c->scene->node) below, which would
+	 * otherwise take the decorations' scene buffers with it and leave their
+	 * canvases holding a wlr_buffer nobody drops. */
+	decoration_destroy_all(c);
+	c->deco_below = NULL;
+	c->deco_above = NULL;
+
 	if (c->image_capture_tree) {
 		wlr_scene_node_destroy(&c->image_capture_tree->node);
 		c->image_capture_tree = NULL;
@@ -7594,6 +7625,7 @@ void createnotifyx11(struct wl_listener *listener, void *data) {
 	c = xsurface->data = ecalloc(1, sizeof(*c));
 	c->surface.xwayland = xsurface;
 	c->type = X11;
+	wl_list_init(&c->decorations);
 	/* Listen to the various events it can emit */
 	LISTEN(&xsurface->events.associate, &c->associate, associatex11);
 	LISTEN(&xsurface->events.destroy, &c->destroy, destroynotify);
