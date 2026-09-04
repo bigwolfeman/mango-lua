@@ -32,7 +32,11 @@ set -uo pipefail
 # both wl_display_add_socket_auto and the mango IPC socket build their paths
 # under XDG_RUNTIME_DIR. A scratchpad-length root overflows both and the
 # compositor dies with "startup: display_add_socket_auto".
-MANGO_HARNESS_ROOT="${MANGO_HARNESS_ROOT:-/tmp/mgh-$UID}"
+# Unique per invocation. A shared root is not safe: several gate runs can be
+# in flight at once (different worktrees, or a suite beside an ad-hoc run),
+# and one wiping the root deletes a live compositor's socket out from under
+# another, which shows up as scenario results landing under the wrong name.
+MANGO_HARNESS_ROOT="${MANGO_HARNESS_ROOT:-$(mktemp -d /tmp/mgh.XXXXXX)}"
 MANGO_BIN="${MANGO_BIN:-./build-deco/mango}"
 MANGO_HARNESS_PID=""
 MANGO_HARNESS_SOCK=""

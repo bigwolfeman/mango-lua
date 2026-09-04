@@ -92,3 +92,138 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
 
 - 2026-09-04 Wave 0 complete. Headless harness, measurement tools, Gate 0
   baseline, T082 settled by execution. Committed ec37a83.
+- 2026-09-04 Wave 1 dispatched: L1-BW (main tree), L1-CAIRO, L1-VENDOR, L1-FILE
+  (worktrees).
+- 2026-09-04 T032 measured, and the spec understates it. `tasks.md` says
+  `mango.set_config` "bypasses the clamp and reapply_property, so live windows
+  never update". Measured on unmodified code with a 3px border and one client:
+  `mango.set_config("borderpx", 12)` leaves the client's geometry and content
+  size untouched but draws a 12px border, so content overflows the border box
+  and the right and bottom border stripes vanish entirely.
+
+      before  row y=360: gap 20 | border 3  | content 1234 | border 3
+      after   row y=360: gap 20 | border 12 | content 1234 | (nothing) | 14 black
+
+  The bug is visible corruption, not a no-op, which makes it gateable. Same
+  missing clamp applies to `gappih/gappiv/gappoh/gappov` and `border_radius` on
+  that path; a negative value casts through `uint32_t` to 4294967295.
+- 2026-09-04 Hook layer verified against the tree, correcting two errors in
+  `tasks.md` before Wave 2 briefs are written:
+  - There are **6** fire functions in `src/lua_plugin.h`, not the seven T057
+    names: `lua_fire_hook` (generic, serves several hook ids),
+    `lua_fire_config_reload_hook`, `lua_fire_destroy_hook`,
+    `lua_fire_focus_hook`, `lua_fire_rule_hook`, `lua_fire_tag_view_hook`.
+    `HOOK_COUNT` is 9, so hook ids and fire functions do not map one to one.
+  - T060 says "three unregister-idiom sites in `session.lua:671-672`". There
+    are **two**, at exactly those lines, and neither matches the
+    `function() end` shape the migration note describes — both take an
+    argument: `mango.on("on_rule", function(_) return nil end)` and
+    `mango.on("on_client_map", function(_) end)`.
+  Both duplicate-registration bugs are real and confirmed:
+  `assets/util/rules.lua:56` against `assets/plugins/session.lua:609` for
+  `on_rule`, and `assets/util/spawn_target.lua:119` against `session.lua:610`
+  for `on_client_map`. `lua_api_on` unrefs the previous handler before storing
+  the new one (`src/lua_plugin.h:711-716`), so whichever loads last silently
+  disables the other, and load order is raw readdir order.
+- 2026-09-04 Two US4 claims verified against the committed tree, plus one trap
+  the task text misses:
+  - **T068 confirmed.** `src/mango.c:5619` iterates `wl_list_for_each(c,
+    &clients, link)` and calls `client_draw_frame(c)` inside the loop. The two
+    loops immediately above it use `wl_list_for_each_safe`; this one does not.
+    A script-triggered destroy from inside a paint callback is therefore a
+    genuine use-after-free of the iterator, so mutating APIs must **raise**
+    during paint, not be silently dropped.
+  - **D-07 confirmed.** `client_draw_frame` (`src/animation/client.h`) opens
+    with `if (!c->need_output_flush) return client_apply_focus_opacity(c) ||
+    need_next_tick;`. `client_apply_clip` sits below that gate, so it is never
+    reached once motion ends. T085's choice of hook point is right.
+  - **Trap, not in T085.** `client_apply_focus_opacity(c)` is called **twice**
+    in that function: once in the early-return path and once at the end of the
+    normal path. A settle call added beside only one of them fires in only one
+    state, and the state it would miss is the idle one the settle exists for.
+    Both call sites need it.
+- 2026-09-04 **L1-VENDOR verified and accepted**, branch
+  `worktree-agent-aaa361394192bbdbc`, commit 1d76249. Driver re-ran every gate
+  independently rather than trusting the ledger:
+  - `matrix.lua` contains zero occurrences of `lgi`; both modules load under
+    the real LuaJIT 2.1 binary; `shape.lua` exposes exactly **23** functions,
+    counted not assumed, matching D-21; both `@author`/`@copyright` tags
+    survive.
+  - Diffed both files against upstream `0a5e50cf7ee214fae47159e0e976ab4a78d2ed4f`
+    fetched fresh. `shape.lua` is **2 hunks**, `matrix.lua` is **2 hunks**, and
+    the inlined `sign` is logically identical to upstream `gmath.sign`. No
+    gratuitous reformatting, so re-vendoring later stays cheap.
+  - Ownership respected: only `assets/vendor/**`, `LICENSE.awesome`, and its
+    own gate ledger changed.
+  Not merged yet; L1-BW holds the main tree.
+
+- 2026-09-04 **Contract correction for L3-LUA**, found while verifying the
+  vendored files. `contracts/lua-api.md` §5 says `cr:transform` accepts "a
+  matrix object or six numbers". After T074's rewrite, `matrix:to_cairo_matrix()`
+  returns a **plain Lua table with named keys** `{xx, yx, xy, yy, x0, y0}`, and
+  `shape.lua:945` calls `cr:transform(self.matrix:to_cairo_matrix())`. So the C
+  binding must accept a keyed table, not a userdata. Six numbers stays as the
+  second form.
+
+- 2026-09-04 Gate authoring note. `gate-check.mjs:87` builds `new RegExp(rx[1],
+  rx[2])` with no default multiline flag and tests it against stdout plus
+  stderr, which carries a trailing newline. An EXPECT of `/^[0-9]+$/` therefore
+  fails whatever the command prints. Anchor loosely (`/\b23\b/`) or allow
+  trailing space; do not anchor a whole line with `$`.
+- 2026-09-04 **Coverage hole found in Gate 0 and closed.** The baseline runs
+  with `animations=0`, chosen for determinism. But `client_draw_frame` takes
+  the `else` branch when animations are off, so `client_animation_next_tick`
+  never runs — and `src/animation/client.h` holds 58% of the `bw` sites L1-BW
+  is converting. Gate 1 as first written would not have touched them.
+
+  Measured on a clean worktree at c1638b8, with `animation_duration_open` and
+  `animation_duration_move` forced to 4000ms to make the phases separable:
+
+      captured early   sha 41557d98...   (mid-animation, differs)
+      settled at 8s    sha fbaf32dd...   (equals the animations=0 result)
+
+  So animations demonstrably engage, and the animated path converges on the
+  same final state. A settled animated scenario therefore exercises the
+  animation code and still asserts a byte-exact endpoint.
+
+  **Mid-animation gating was tried and rejected.** Four runs of an early
+  capture produced three identical shas and one different, diverging across a
+  775px-wide region. Intermediate frames are timing-sensitive and cannot be a
+  byte-exact gate; claiming otherwise would produce a flaky gate that gets
+  ignored. Only the settled endpoint is gated.
+
+  `tools/gate-conf/anim.conf` is added now. The `anim` scenario joins
+  `gate-suite.sh` **after** L1-BW is verified against the current baseline,
+  since adding a scenario changes the manifest and would invalidate an
+  in-flight gate. The baseline is then regenerated from the clean worktree at
+  c1638b8 and L1-BW re-verified against the extended set.
+- 2026-09-04 **L1-BW verified and accepted.** 151 per-edge accesses plus 16
+  uniform writes across six files; `bwoffset` and `delta` deleted rather than
+  widened; the overview sentinel replaced by an explicit flag.
+
+  **A harness defect surfaced during verification, and it mattered.** My first
+  independent run reported the suite as differing, with scenario results landing
+  under the wrong names. Cause was mine, not the leaf's: `gate-suite.sh` wiped a
+  shared `/tmp/mgh-$UID` before each scenario, and L1-CAIRO was running its own
+  gates in another worktree at the same time, deleting a live compositor's
+  socket out from under my run. Fixed: every `gate-run.sh` invocation now takes
+  a unique `mktemp -d` root and removes it on exit, and copies the compositor
+  log to `<capture>.log` so gates asserting on stderr have it after cleanup.
+  With that fixed, L1-BW verifies `GATE: identical` on three consecutive runs.
+
+  Worth stating plainly: for a few minutes I had a gate result that was wrong in
+  the direction of blaming a leaf for my own bug. A shared mutable path in test
+  tooling is the kind of defect that quietly discredits real work.
+
+- 2026-09-04 **Closed the gap L1-BW reported it could not test.** It said,
+  correctly, that with all four widths equal an edge wired to the wrong edge
+  still passes G6. `tools/probe/edge-mapping.sh` now makes
+  `client_bw_uniform()` return four distinct widths, rebuilds, measures, and
+  restores the tree. Measured `top=10 right=4 bottom=6 left=2`, content origin
+  `22,30` (= 20+2, 20+10) and size `689x664` (= 695-2-4, 680-10-6), on both a
+  Wayland and an Xwayland client. Every per-edge access reaches the edge it
+  names.
+
+  Side effect worth noting for US1: asymmetric borders already **render**
+  correctly at this point, before any of T033-T036. The remaining border work
+  is state resolution and the corner rule, not the drawing.

@@ -91,7 +91,12 @@ setclient_coordinate_center(Client *c, Monitor *tm, struct wlr_box geom,
 	if (!m)
 		return geom;
 
-	uint32_t cbw = c && check_hit_no_border(c) ? c->bw : 0;
+	/* Polarity is deliberate: when the border is retained in geometry but
+	 * painted as nothing (fake_no_border), content is inset by the border,
+	 * so the geometry box must overhang the monitor edge by the same
+	 * amount to put content flush against it. */
+	struct client_bw cbw =
+		c && check_hit_no_border(c) ? c->bw : client_bw_uniform(0);
 
 	if ((!c || !c->no_force_center) && m) {
 		tempbox.x = m->w.x + (m->w.width - geom.width) / 2;
@@ -111,10 +116,10 @@ setclient_coordinate_center(Client *c, Monitor *tm, struct wlr_box geom,
 
 		// 限制窗口在屏幕内
 		if (tempbox.x < m->m.x) {
-			tempbox.x = m->m.x - cbw;
+			tempbox.x = m->m.x - cbw.left;
 		}
 		if (tempbox.x + tempbox.width > m->m.x + m->m.width) {
-			tempbox.x = m->m.x + m->m.width - tempbox.width + cbw;
+			tempbox.x = m->m.x + m->m.width - tempbox.width + cbw.right;
 		}
 	}
 	if (offsety != 0) {
@@ -124,10 +129,10 @@ setclient_coordinate_center(Client *c, Monitor *tm, struct wlr_box geom,
 
 		// 限制窗口在屏幕内
 		if (tempbox.y < m->m.y) {
-			tempbox.y = m->m.y - cbw;
+			tempbox.y = m->m.y - cbw.top;
 		}
 		if (tempbox.y + tempbox.height > m->m.y + m->m.height) {
-			tempbox.y = m->m.y + m->m.height - tempbox.height + cbw;
+			tempbox.y = m->m.y + m->m.height - tempbox.height + cbw.bottom;
 		}
 	}
 

@@ -77,12 +77,12 @@ void overview_layout_card(Client *c) {
 	struct wlr_box geo = c->animation.current;
 	if (geo.width <= 0 || geo.height <= 0)
 		client_get_geometry(c, &geo);
-	int32_t w = geo.width - 2 * (int32_t)c->bw;
-	int32_t h = geo.height - 2 * (int32_t)c->bw;
+	int32_t w = geo.width - c->bw.left - c->bw.right;
+	int32_t h = geo.height - c->bw.top - c->bw.bottom;
 	if (w <= 0 || h <= 0)
 		return;
 
-	wlr_scene_node_set_position(&c->ov_card_tree->node, c->bw, c->bw);
+	wlr_scene_node_set_position(&c->ov_card_tree->node, c->bw.left, c->bw.top);
 
 	// 内容起点（geometry 偏移）与卡片内容尺寸
 	struct wlr_box clip;
@@ -220,6 +220,7 @@ void overview_backup(Client *c) {
 	c->animation.tagouting = false;
 	c->overview_backup_geom = c->geom;
 	c->overview_backup_bw = c->bw;
+	c->has_overview_backup = true;
 	if (c->isfloating) {
 		c->isfloating = 0;
 	}
@@ -230,7 +231,7 @@ void overview_backup(Client *c) {
 		client_pending_fullscreen_state(c, 0); // 清除窗口全屏标志
 		client_pending_maximized_state(c, 0);
 	}
-	c->bw = c->isnoborder ? 0 : config.borderpx;
+	c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
 
 	client_set_tiled(c, WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT |
 							WLR_EDGE_RIGHT);
@@ -249,7 +250,12 @@ void overview_restore(Client *c, const Arg *arg) {
 	c->overview_isfullscreenbak = 0;
 	c->overview_ismaximizescreenbak = 0;
 	c->geom = c->overview_backup_geom;
-	c->bw = c->overview_backup_bw;
+	/* A window created while overview was already open has no recorded
+	 * width. The old code detected that with `bw == 0`, which collides with
+	 * every legitimate zero width; has_overview_backup says it exactly. */
+	c->bw = c->has_overview_backup
+				? c->overview_backup_bw
+				: client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
 	c->animation.tagining = false;
 	c->is_restoring_from_ov = (arg->ui & c->tags & TAGMASK) == 0 ? true : false;
 
@@ -279,11 +285,6 @@ void overview_restore(Client *c, const Arg *arg) {
 			c->is_restoring_from_ov = false;
 			resize(c, c->overview_backup_geom, 0);
 		}
-	}
-
-	if (c->bw == 0 &&
-		!c->isfullscreen) { // 如果是在ov模式中创建的窗口,没有bw记录
-		c->bw = c->isnoborder ? 0 : config.borderpx;
 	}
 
 	if (c->isfloating && !c->force_tiled_state) {

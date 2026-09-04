@@ -101,8 +101,8 @@
 #include "common/util.h"
 #include "draw/text-node.h"
 #ifdef LUA_PLUGIN
-#include <lua.h>
 #include <lauxlib.h>
+#include <lua.h>
 #include <lualib.h>
 #endif
 
@@ -345,6 +345,17 @@ struct ov_card_surface {
 	struct wl_listener destroy; /* surface 销毁时移除节点 */
 };
 
+/* Per-edge border width. Field order is clockwise to match
+ * struct fx_corner_radii, and signed so that comparisons against signed
+ * geometry do not silently promote the other operand to unsigned. */
+struct client_bw {
+	int32_t top, right, bottom, left;
+};
+
+static inline struct client_bw client_bw_uniform(int32_t v) {
+	return (struct client_bw){.top = v, .right = v, .bottom = v, .left = v};
+}
+
 struct Client {
 	/* Must keep these three elements in this order */
 	uint32_t type; // must at first in struct
@@ -391,7 +402,7 @@ struct Client {
 	struct wl_listener set_geometry;
 	struct wl_listener commmitx11;
 #endif
-	uint32_t bw;
+	struct client_bw bw;
 	uint32_t tags, oldtags, mini_restore_tag;
 	bool dirty;
 	uint32_t configure_serial;
@@ -401,7 +412,7 @@ struct Client {
 		ignore_maximize, ignore_minimize, idleinhibit_when_focus,
 		vrr_only_fullscreen, force_render;
 	int32_t ismaximizescreen;
-	int32_t overview_backup_bw;
+	struct client_bw overview_backup_bw;
 	int32_t fullscreen_backup_x, fullscreen_backup_y, fullscreen_backup_w,
 		fullscreen_backup_h;
 	int32_t overview_isfullscreenbak, overview_ismaximizescreenbak,
@@ -458,6 +469,7 @@ struct Client {
 	bool drag_to_tile;
 	bool scratchpad_switching_mon;
 	bool fake_no_border;
+	bool has_overview_backup;
 	int32_t nofocus;
 	int32_t nofadein;
 	int32_t nofadeout;
@@ -1239,8 +1251,8 @@ void client_change_mon(Client *c, Monitor *m) {
 
 void applybounds(Client *c, struct wlr_box *bbox) {
 	/* set minimum possible */
-	c->geom.width = MANGO_MAX(1 + 2 * (int32_t)c->bw, c->geom.width);
-	c->geom.height = MANGO_MAX(1 + 2 * (int32_t)c->bw, c->geom.height);
+	c->geom.width = MANGO_MAX(1 + c->bw.left + c->bw.right, c->geom.width);
+	c->geom.height = MANGO_MAX(1 + c->bw.top + c->bw.bottom, c->geom.height);
 
 	if (c->geom.x >= bbox->x + bbox->width)
 		c->geom.x = bbox->x + bbox->width - c->geom.width;
@@ -1308,7 +1320,7 @@ void show_scratchpad(Client *c) {
 	if (c->isfullscreen || c->ismaximizescreen) {
 		client_pending_fullscreen_state(c, 0);
 		client_pending_maximized_state(c, 0);
-		c->bw = c->isnoborder ? 0 : config.borderpx;
+		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
 	}
 
 	/* return if fullscreen */
@@ -3120,9 +3132,10 @@ void commitnotify(struct wl_listener *listener, void *data) {
 		wlr_xdg_toplevel_set_wm_capabilities(c->surface.xdg->toplevel, wm_caps);
 
 		if (c->mon) {
-			wlr_xdg_toplevel_set_bounds(c->surface.xdg->toplevel,
-										c->mon->w.width - 2 * c->bw,
-										c->mon->w.height - 2 * c->bw);
+			wlr_xdg_toplevel_set_bounds(
+				c->surface.xdg->toplevel,
+				c->mon->w.width - c->bw.left - c->bw.right,
+				c->mon->w.height - c->bw.top - c->bw.bottom);
 		}
 
 		if (c->decoration)
@@ -3140,9 +3153,10 @@ void commitnotify(struct wl_listener *listener, void *data) {
 
 	if (!c->dirty) {
 		new_geo = &c->surface.xdg->geometry;
-		c->dirty = new_geo->width != c->geom.width - 2 * c->bw ||
-				   new_geo->height != c->geom.height - 2 * c->bw ||
-				   new_geo->x != 0 || new_geo->y != 0;
+		c->dirty =
+			new_geo->width != c->geom.width - c->bw.left - c->bw.right ||
+			new_geo->height != c->geom.height - c->bw.top - c->bw.bottom ||
+			new_geo->x != 0 || new_geo->y != 0;
 	}
 
 	if (c == grabc || !c->dirty)
@@ -3151,8 +3165,8 @@ void commitnotify(struct wl_listener *listener, void *data) {
 	resize(c, c->geom, 0);
 
 	new_geo = &c->surface.xdg->geometry;
-	c->dirty = new_geo->width != c->geom.width - 2 * c->bw ||
-			   new_geo->height != c->geom.height - 2 * c->bw ||
+	c->dirty = new_geo->width != c->geom.width - c->bw.left - c->bw.right ||
+			   new_geo->height != c->geom.height - c->bw.top - c->bw.bottom ||
 			   new_geo->x != 0 || new_geo->y != 0;
 }
 
@@ -3196,10 +3210,10 @@ static bool popup_unconstrain(Popup *popup) {
 		constraint_box.width = usable.width;
 		constraint_box.height = usable.height;
 	} else {
-		constraint_box.x =
-			usable.x - (c->geom.x + c->bw - c->surface.xdg->current.geometry.x);
-		constraint_box.y =
-			usable.y - (c->geom.y + c->bw - c->surface.xdg->current.geometry.y);
+		constraint_box.x = usable.x - (c->geom.x + c->bw.left -
+									   c->surface.xdg->current.geometry.x);
+		constraint_box.y = usable.y - (c->geom.y + c->bw.top -
+									   c->surface.xdg->current.geometry.y);
 		constraint_box.width = usable.width;
 		constraint_box.height = usable.height;
 	}
@@ -3757,7 +3771,7 @@ createnotify(struct wl_listener *listener, void *data) {
 	/* Allocate a Client for this surface */
 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
 	c->surface.xdg = toplevel->base;
-	c->bw = config.borderpx;
+	c->bw = client_bw_uniform(config.borderpx);
 
 	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
 	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
@@ -3981,8 +3995,8 @@ void cursorwarptohint(void) {
 
 	toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
 	if (c && active_constraint->current.cursor_hint.enabled) {
-		wlr_cursor_warp(cursor, NULL, sx + c->geom.x + c->bw,
-						sy + c->geom.y + c->bw);
+		wlr_cursor_warp(cursor, NULL, sx + c->geom.x + c->bw.left,
+						sy + c->geom.y + c->bw.top);
 		wlr_seat_pointer_warp(active_constraint->seat, sx, sy);
 	}
 }
@@ -4072,12 +4086,12 @@ destroynotify(struct wl_listener *listener, void *data) {
 		/* Capture identity info before free(c) */
 		const char *_appid = client_get_appid(c);
 		const char *_title = client_get_title(c);
-		pid_t        _pid   = c->pid;
+		pid_t _pid = c->pid;
 		char _appid_buf[256], _title_buf[256];
 		strncpy(_appid_buf, _appid ? _appid : "", sizeof(_appid_buf) - 1);
 		strncpy(_title_buf, _title ? _title : "", sizeof(_title_buf) - 1);
-		_appid_buf[sizeof(_appid_buf)-1] = '\0';
-		_title_buf[sizeof(_title_buf)-1] = '\0';
+		_appid_buf[sizeof(_appid_buf) - 1] = '\0';
+		_title_buf[sizeof(_title_buf) - 1] = '\0';
 		lua_handle_free(c);
 		lua_fire_destroy_hook(_appid_buf, _title_buf, _pid);
 	}
@@ -4446,7 +4460,7 @@ keybinding(uint32_t state, bool locked, uint32_t mods, xkb_keysym_t sym,
 
 #ifdef LUA_PLUGIN
 	if (state == WL_KEYBOARD_KEY_STATE_PRESSED &&
-	    lua_check_keybinding(mods, sym))
+		lua_check_keybinding(mods, sym))
 		return 1;
 #endif
 
@@ -4893,10 +4907,10 @@ mapnotify(struct wl_listener *listener, void *data) {
 
 	// set special window properties
 	if (client_is_unmanaged(c) || client_is_x11_popup(c)) {
-		c->bw = 0;
+		c->bw = client_bw_uniform(0);
 		c->isnoborder = 1;
 	} else {
-		c->bw = config.borderpx;
+		c->bw = client_bw_uniform(config.borderpx);
 	}
 
 	if (client_should_global(c)) {
@@ -4904,8 +4918,8 @@ mapnotify(struct wl_listener *listener, void *data) {
 	}
 
 	// init client geom
-	c->geom.width += 2 * c->bw;
-	c->geom.height += 2 * c->bw;
+	c->geom.width += c->bw.left + c->bw.right;
+	c->geom.height += c->bw.top + c->bw.bottom;
 	c->overview_backup_geom = c->geom;
 
 	struct wlr_ext_foreign_toplevel_handle_v1_state foreign_toplevel_state = {
@@ -5015,7 +5029,7 @@ mapnotify(struct wl_listener *listener, void *data) {
 	// apply buffer effects of client
 	wlr_scene_node_for_each_buffer(&c->scene_surface->node,
 								   iter_xdg_scene_buffers, c);
-	wlr_scene_node_set_position(&c->scene_surface->node, c->bw, c->bw);
+	wlr_scene_node_set_position(&c->scene_surface->node, c->bw.left, c->bw.top);
 
 	// set border color
 	setborder_color(c);
@@ -5142,12 +5156,15 @@ void resize_floating_window(Client *grabc) {
 	int cdx = (int)round(cursor->x) - grabcx;
 	int cdy = (int)round(cursor->y) - grabcy;
 
-	cdx = !(rzcorner & 1) && grabc->geom.width - 2 * (int)grabc->bw - cdx < 1
+	cdx = !(rzcorner & 1) &&
+				  grabc->geom.width - grabc->bw.left - grabc->bw.right - cdx < 1
 			  ? 0
 			  : cdx;
-	cdy = !(rzcorner & 2) && grabc->geom.height - 2 * (int)grabc->bw - cdy < 1
-			  ? 0
-			  : cdy;
+	cdy =
+		!(rzcorner & 2) &&
+				grabc->geom.height - grabc->bw.top - grabc->bw.bottom - cdy < 1
+			? 0
+			: cdy;
 
 	const struct wlr_box box = {
 		.x = grabc->geom.x + (rzcorner & 1 ? 0 : cdx),
@@ -5187,8 +5204,8 @@ void motionnotify(uint32_t time, struct wlr_input_device *device, double dx,
 
 				toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
 				if (c) {
-					sx = cursor->x - c->geom.x - c->bw;
-					sy = cursor->y - c->geom.y - c->bw;
+					sx = cursor->x - c->geom.x - c->bw.left;
+					sy = cursor->y - c->geom.y - c->bw.top;
 					if (wlr_region_confine(&active_constraint->region, sx, sy,
 										   sx + dx, sy + dy, &sx_confined,
 										   &sy_confined)) {
@@ -6034,7 +6051,7 @@ void setmaximizescreen(Client *c, int32_t maximizescreen, bool rearrange) {
 		if (!is_scroller_layout(c->mon) || c->isfloating)
 			resize(c, maximizescreen_box, 0);
 	} else {
-		c->bw = c->isnoborder ? 0 : config.borderpx;
+		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
 		if (c->isfloating)
 			setfloating(c, 1);
 	}
@@ -6089,13 +6106,13 @@ void setfullscreen(Client *c, int32_t fullscreen,
 		exit_scroller_stack(c);
 		c->isfakefullscreen = 0;
 
-		c->bw = 0;
+		c->bw = client_bw_uniform(0);
 		wlr_scene_node_raise_to_top(&c->scene->node); // 将视图提升到顶层
 		if (!is_scroller_layout(c->mon) || c->isfloating)
 			resize(c, c->mon->m, 1);
 
 	} else {
-		c->bw = c->isnoborder ? 0 : config.borderpx;
+		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
 		if (c->isfloating)
 			setfloating(c, 1);
 	}
@@ -7535,10 +7552,10 @@ void configurex11(struct wl_listener *listener, void *data) {
 	}
 
 	if (c->isfloating && c != grabc) {
-		new_geo.x = new_geo.x - c->bw;
-		new_geo.y = new_geo.y - c->bw;
-		new_geo.width = new_geo.width + c->bw * 2;
-		new_geo.height = new_geo.height + c->bw * 2;
+		new_geo.x = new_geo.x - c->bw.left;
+		new_geo.y = new_geo.y - c->bw.top;
+		new_geo.width = new_geo.width + c->bw.left + c->bw.right;
+		new_geo.height = new_geo.height + c->bw.top + c->bw.bottom;
 		fix_xwayland_coordinate(&new_geo);
 
 		resize(c,
@@ -7580,13 +7597,12 @@ void commitx11(struct wl_listener *listener, void *data) {
 
 	/* overview 卡片节点是独立的 scene_surface，提交后自动更新 */
 
-	if ((int32_t)c->geom.width - 2 * (int32_t)c->bw == (int32_t)state->width &&
-		(int32_t)c->geom.height - 2 * (int32_t)c->bw ==
+	if ((int32_t)c->geom.width - c->bw.left - c->bw.right ==
+			(int32_t)state->width &&
+		(int32_t)c->geom.height - c->bw.top - c->bw.bottom ==
 			(int32_t)state->height &&
-		(int32_t)c->surface.xwayland->x ==
-			(int32_t)c->geom.x + (int32_t)c->bw &&
-		(int32_t)c->surface.xwayland->y ==
-			(int32_t)c->geom.y + (int32_t)c->bw) {
+		(int32_t)c->surface.xwayland->x == (int32_t)c->geom.x + c->bw.left &&
+		(int32_t)c->surface.xwayland->y == (int32_t)c->geom.y + c->bw.top) {
 		c->configure_serial = 0;
 	}
 }

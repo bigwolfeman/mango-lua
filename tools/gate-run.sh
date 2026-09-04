@@ -2,7 +2,7 @@
 # Run one decoration gate scenario headlessly and capture evidence.
 #
 #   tools/gate-run.sh --conf FILE --out SHOT.png [--clients N] [--x11]
-#                     [--dispatch CMD]... [--settle SECONDS]
+#                     [--dispatch CMD]... [--settle SECONDS] [--lua FILE]
 #
 # Launches an isolated headless mango (see headless-harness.sh), opens N
 # clients, applies any mmsg dispatch commands in order, captures a frame, and
@@ -11,7 +11,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 source tools/headless-harness.sh
 
-CONF=""; OUT=""; CLIENTS=1; X11=0; SETTLE=2; DISPATCH=()
+CONF=""; OUT=""; CLIENTS=1; X11=0; SETTLE=2; LUA=""; DISPATCH=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --conf)     CONF="$2"; shift 2 ;;
@@ -19,6 +19,7 @@ while [ $# -gt 0 ]; do
         --clients)  CLIENTS="$2"; shift 2 ;;
         --x11)      X11=1; shift ;;
         --settle)   SETTLE="$2"; shift 2 ;;
+        --lua)      LUA="$2"; shift 2 ;;
         --dispatch) DISPATCH+=("$2"); shift 2 ;;
         --bin)      MANGO_BIN="$2"; shift 2 ;;
         *) echo "gate-run: unknown argument $1" >&2; exit 2 ;;
@@ -26,7 +27,25 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$CONF" ] && [ -n "$OUT" ] || { echo "gate-run: --conf and --out are required" >&2; exit 2; }
 
-trap 'mango_stop' EXIT
+# Own a private root unless the caller pinned one, and take it with us.
+MANGO_HARNESS_ROOT="${MANGO_HARNESS_ROOT:-$(mktemp -d /tmp/mgh.XXXXXX)}"
+export MANGO_HARNESS_ROOT
+OWN_ROOT=1
+cleanup() { mango_stop; [ "$OWN_ROOT" = 1 ] && rm -rf "$MANGO_HARNESS_ROOT"; }
+trap cleanup EXIT
+
+# lua_load_init_script reads $HOME/.config/mango/lua/init.lua once at startup,
+# so an init.lua has to land before the compositor comes up — and a stale one
+# from an earlier run has to be gone, or a scenario that asked for no Lua
+# silently gets the previous scenario's script.
+LUADIR="$MANGO_HARNESS_ROOT/home/.config/mango/lua"
+rm -f "$LUADIR/init.lua"
+if [ -n "$LUA" ]; then
+    [ -r "$LUA" ] || { echo "gate-run: no lua file at $LUA" >&2; exit 2; }
+    mkdir -p "$LUADIR"
+    cp "$LUA" "$LUADIR/init.lua"
+fi
+
 mango_start "$CONF" >/dev/null || exit 1
 
 for i in $(seq 1 "$CLIENTS"); do
@@ -56,5 +75,9 @@ mango_shot "$OUT" || { echo "gate-run: capture failed" >&2; tail -5 "$MANGO_HARN
 # Geometry straight from the compositor. A reflow shows up here as a changed
 # x/y even when a pixel diff could be explained away by colour.
 mango_msg get all-clients 2>/dev/null | ./tools/client-geom.py > "${OUT%.png}.geom"
+
+# Keep the compositor log beside the capture. Gates that assert on stderr
+# need it, and the harness root is deleted on exit.
+cp "$MANGO_HARNESS_LOG" "${OUT%.png}.log" 2>/dev/null || true
 
 echo "$OUT"

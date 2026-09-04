@@ -34,7 +34,7 @@ UNFOCUS=00ffff # bordercolor
 run() {
     local name="$1"; shift
     local shot="$OUT/$name.png"
-    rm -rf "/tmp/mgh-$UID"
+    # No shared root to clear: gate-run.sh makes and removes its own.
     if ! timeout 120 ./tools/gate-run.sh --bin "$BIN" --out "$shot" "$@" >/dev/null 2>&1; then
         echo "$name FAILED-TO-CAPTURE" >> "$MANIFEST"
         echo "  $name: FAILED" >&2

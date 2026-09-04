@@ -128,8 +128,8 @@ static inline void client_get_clip(Client *c, struct wlr_box *clip) {
 	*clip = (struct wlr_box){
 		.x = 0,
 		.y = 0,
-		.width = c->geom.width - 2 * c->bw,
-		.height = c->geom.height - 2 * c->bw,
+		.width = c->geom.width - c->bw.left - c->bw.right,
+		.height = c->geom.height - c->bw.top - c->bw.bottom,
 	};
 
 #ifdef XWAYLAND
@@ -297,30 +297,30 @@ static inline uint32_t client_set_size(Client *c, uint32_t width,
 		struct wlr_xwayland_surface *surface = c->surface.xwayland;
 		struct wlr_surface_state *state = &surface->surface->current;
 
-		if ((int32_t)c->geom.width - 2 * (int32_t)c->bw ==
+		if ((int32_t)c->geom.width - c->bw.left - c->bw.right ==
 				(int32_t)state->width &&
-			(int32_t)c->geom.height - 2 * (int32_t)c->bw ==
+			(int32_t)c->geom.height - c->bw.top - c->bw.bottom ==
 				(int32_t)state->height &&
 			(int32_t)c->surface.xwayland->x ==
-				(int32_t)c->geom.x + (int32_t)c->bw &&
-			(int32_t)c->surface.xwayland->y ==
-				(int32_t)c->geom.y + (int32_t)c->bw) {
+				(int32_t)c->geom.x + c->bw.left &&
+			(int32_t)c->surface.xwayland->y == (int32_t)c->geom.y + c->bw.top) {
 			return 0;
 		}
 
 		xcb_size_hints_t *size_hints = surface->size_hints;
-		int32_t width = c->geom.width - 2 * c->bw;
-		int32_t height = c->geom.height - 2 * c->bw;
+		int32_t width = c->geom.width - c->bw.left - c->bw.right;
+		int32_t height = c->geom.height - c->bw.top - c->bw.bottom;
 
 		if (size_hints &&
-			c->geom.width - 2 * (int32_t)c->bw < size_hints->min_width)
+			c->geom.width - c->bw.left - c->bw.right < size_hints->min_width)
 			width = size_hints->min_width;
 		if (size_hints &&
-			c->geom.height - 2 * (int32_t)c->bw < size_hints->min_height)
+			c->geom.height - c->bw.top - c->bw.bottom < size_hints->min_height)
 			height = size_hints->min_height;
 
-		wlr_xwayland_surface_configure(c->surface.xwayland, c->geom.x + c->bw,
-									   c->geom.y + c->bw, width, height);
+		wlr_xwayland_surface_configure(c->surface.xwayland,
+									   c->geom.x + c->bw.left,
+									   c->geom.y + c->bw.top, width, height);
 		return 1;
 	}
 #endif
@@ -504,38 +504,44 @@ static inline void client_set_size_bound(Client *c) {
 		if (!size_hints)
 			return;
 
-		if ((uint32_t)c->geom.width - 2 * c->bw < size_hints->min_width &&
+		if ((uint32_t)c->geom.width - c->bw.left - c->bw.right <
+				size_hints->min_width &&
 			size_hints->min_width > 0)
-			c->geom.width = size_hints->min_width + 2 * c->bw;
-		if ((uint32_t)c->geom.height - 2 * c->bw < size_hints->min_height &&
+			c->geom.width = size_hints->min_width + c->bw.left + c->bw.right;
+		if ((uint32_t)c->geom.height - c->bw.top - c->bw.bottom <
+				size_hints->min_height &&
 			size_hints->min_height > 0)
-			c->geom.height = size_hints->min_height + 2 * c->bw;
-		if ((uint32_t)c->geom.width - 2 * c->bw > size_hints->max_width &&
+			c->geom.height = size_hints->min_height + c->bw.top + c->bw.bottom;
+		if ((uint32_t)c->geom.width - c->bw.left - c->bw.right >
+				size_hints->max_width &&
 			size_hints->max_width > 0)
-			c->geom.width = size_hints->max_width + 2 * c->bw;
-		if ((uint32_t)c->geom.height - 2 * c->bw > size_hints->max_height &&
+			c->geom.width = size_hints->max_width + c->bw.left + c->bw.right;
+		if ((uint32_t)c->geom.height - c->bw.top - c->bw.bottom >
+				size_hints->max_height &&
 			size_hints->max_height > 0)
-			c->geom.height = size_hints->max_height + 2 * c->bw;
+			c->geom.height = size_hints->max_height + c->bw.top + c->bw.bottom;
 		return;
 	}
 #endif
 
 	toplevel = c->surface.xdg->toplevel;
 	state = toplevel->current;
-	if ((uint32_t)c->geom.width - 2 * c->bw < state.min_width &&
+	if ((uint32_t)c->geom.width - c->bw.left - c->bw.right < state.min_width &&
 		state.min_width > 0) {
-		c->geom.width = state.min_width + 2 * c->bw;
+		c->geom.width = state.min_width + c->bw.left + c->bw.right;
 	}
-	if ((uint32_t)c->geom.height - 2 * c->bw < state.min_height &&
+	if ((uint32_t)c->geom.height - c->bw.top - c->bw.bottom <
+			state.min_height &&
 		state.min_height > 0) {
-		c->geom.height = state.min_height + 2 * c->bw;
+		c->geom.height = state.min_height + c->bw.top + c->bw.bottom;
 	}
-	if ((uint32_t)c->geom.width - 2 * c->bw > state.max_width &&
+	if ((uint32_t)c->geom.width - c->bw.left - c->bw.right > state.max_width &&
 		state.max_width > 0) {
-		c->geom.width = state.max_width + 2 * c->bw;
+		c->geom.width = state.max_width + c->bw.left + c->bw.right;
 	}
-	if ((uint32_t)c->geom.height - 2 * c->bw > state.max_height &&
+	if ((uint32_t)c->geom.height - c->bw.top - c->bw.bottom >
+			state.max_height &&
 		state.max_height > 0) {
-		c->geom.height = state.max_height + 2 * c->bw;
+		c->geom.height = state.max_height + c->bw.top + c->bw.bottom;
 	}
 }

@@ -4583,7 +4583,7 @@ void reapply_property(void) {
 	wl_list_for_each(c, &clients, link) {
 		if (c && !c->iskilling) {
 			if (!c->isnoborder && !c->isfullscreen) {
-				c->bw = config.borderpx;
+				c->bw = client_bw_uniform(config.borderpx);
 			}
 			client_set_group_config(c);
 		}

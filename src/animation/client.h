@@ -21,8 +21,8 @@ static inline struct ivec2 compute_edge_offsets(Client *c) {
 }
 
 void client_actual_size(Client *c, int32_t *width, int32_t *height) {
-	*width = c->animation.current.width - 2 * (int32_t)c->bw;
-	*height = c->animation.current.height - 2 * (int32_t)c->bw;
+	*width = c->animation.current.width - c->bw.left - c->bw.right;
+	*height = c->animation.current.height - c->bw.top - c->bw.bottom;
 }
 
 void set_rect_size(struct wlr_scene_rect *rect, int32_t width, int32_t height) {
@@ -300,39 +300,40 @@ void client_draw_shadow(Client *c, struct ivec2 offsets) {
 			? corner_radii_none()
 			: set_client_corner_location(c);
 
-	int32_t bw = (int32_t)c->bw;
-	int32_t bwoffset = bw != 0 && hit_no_border ? bw : 0;
+	/* The shadow hugs either the surface rect or the full geometry rect.
+	 * That choice is one bit, not a width: the scalar offset this replaces
+	 * only ever selected between the two, and its nonzero-width test was
+	 * dead code because both arms agree when the width is zero. */
+	struct client_bw inset = hit_no_border ? c->bw : client_bw_uniform(0);
 
-	int32_t width, height;
-	client_actual_size(c, &width, &height);
-
-	int32_t delta = config.shadows_size + bw - bwoffset;
-
+	struct wlr_box cur = c->animation.current;
 	struct wlr_box client_box = {
-		.x = bwoffset,
-		.y = bwoffset,
-		.width = width + 2 * bw - 2 * bwoffset,
-		.height = height + 2 * bw - 2 * bwoffset,
+		.x = inset.left,
+		.y = inset.top,
+		.width = cur.width - inset.left - inset.right,
+		.height = cur.height - inset.top - inset.bottom,
 	};
 
+	/* A uniform growth of the client box. The old `delta` carried border
+	 * terms that cancelled against client_actual_size(), which had already
+	 * stripped the same borders. */
 	struct wlr_box shadow_box = {
-		.x = config.shadows_position_x + bwoffset,
-		.y = config.shadows_position_y + bwoffset,
-		.width = width + 2 * delta,
-		.height = height + 2 * delta,
+		.x = config.shadows_position_x + inset.left,
+		.y = config.shadows_position_y + inset.top,
+		.width = client_box.width + 2 * config.shadows_size,
+		.height = client_box.height + 2 * config.shadows_size,
 	};
 
 	struct wlr_box intersection_box;
 	wlr_box_intersection(&intersection_box, &client_box, &shadow_box);
-	intersection_box.x -= config.shadows_position_x + bwoffset;
-	intersection_box.y -= config.shadows_position_y + bwoffset;
+	intersection_box.x -= shadow_box.x;
+	intersection_box.y -= shadow_box.y;
 
 	struct clipped_region clipped_region = {
 		.area = intersection_box,
 		.corners = current_corner_location,
 	};
 
-	struct wlr_box cur = c->animation.current;
 	struct wlr_box absolute_shadow_box = {
 		.x = shadow_box.x + cur.x,
 		.y = shadow_box.y + cur.y,
@@ -465,16 +466,16 @@ void client_draw_shield(Client *c, struct ivec2 clip_box) {
 	}
 
 	if (client_is_ignore_output_clip(c)) {
-		shield_x = c->bw;
-		shield_y = c->bw;
-		shield_width = c->animation.current.width - 2 * (int32_t)c->bw;
-		shield_height = c->animation.current.height - 2 * (int32_t)c->bw;
+		shield_x = c->bw.left;
+		shield_y = c->bw.top;
+		shield_width = c->animation.current.width - c->bw.left - c->bw.right;
+		shield_height = c->animation.current.height - c->bw.top - c->bw.bottom;
 	} else {
-		shield_x = clip_box.x + (int32_t)c->bw;
-		shield_y = clip_box.y + (int32_t)c->bw;
-		shield_width = c->animation.current.width - 2 * (int32_t)c->bw -
+		shield_x = clip_box.x + c->bw.left;
+		shield_y = clip_box.y + c->bw.top;
+		shield_width = c->animation.current.width - c->bw.left - c->bw.right -
 					   clip_box.width - clip_box.x;
-		shield_height = c->animation.current.height - 2 * (int32_t)c->bw -
+		shield_height = c->animation.current.height - c->bw.top - c->bw.bottom -
 						clip_box.height - clip_box.y;
 	}
 
@@ -504,17 +505,18 @@ void client_draw_blur(Client *c, struct ivec2 clip_box) {
 	if (config.blur && !c->noblur) {
 
 		if (client_is_ignore_output_clip(c)) {
-			blur_x = c->bw;
-			blur_y = c->bw;
-			blur_width = c->animation.current.width - 2 * (int32_t)c->bw;
-			blur_height = c->animation.current.height - 2 * (int32_t)c->bw;
+			blur_x = c->bw.left;
+			blur_y = c->bw.top;
+			blur_width = c->animation.current.width - c->bw.left - c->bw.right;
+			blur_height =
+				c->animation.current.height - c->bw.top - c->bw.bottom;
 		}
 
-		blur_x = clip_box.x + (int32_t)c->bw;
-		blur_y = clip_box.y + (int32_t)c->bw;
-		blur_width = c->animation.current.width - 2 * (int32_t)c->bw -
+		blur_x = clip_box.x + c->bw.left;
+		blur_y = clip_box.y + c->bw.top;
+		blur_width = c->animation.current.width - c->bw.left - c->bw.right -
 					 clip_box.width - clip_box.x;
-		blur_height = c->animation.current.height - 2 * (int32_t)c->bw -
+		blur_height = c->animation.current.height - c->bw.top - c->bw.bottom -
 					  clip_box.height - clip_box.y;
 		wlr_scene_node_set_enabled(&c->blur->node, true);
 		wlr_scene_node_set_position(&c->blur->node, blur_x, blur_y);
@@ -566,7 +568,7 @@ void client_draw_split_border(Client *c, bool hit_no_border,
 	}
 
 	struct wlr_box fullgeom = c->animation.current;
-	int32_t bw = (int32_t)c->bw;
+	struct client_bw bw = c->bw;
 	int32_t left = offsets.x, right = offsets.width, top = offsets.y,
 			bottom = offsets.height;
 
@@ -574,21 +576,21 @@ void client_draw_split_border(Client *c, bool hit_no_border,
 		GEZERO(fullgeom.width - 2 * config.border_radius -
 			   GEZERO((left + right) - config.border_radius));
 	int32_t border_down_height =
-		GEZERO(bw - bottom - GEZERO(top + bw - fullgeom.height));
+		GEZERO(bw.bottom - bottom - GEZERO(top + bw.bottom - fullgeom.height));
 
 	int32_t border_right_width =
-		GEZERO(bw - right - GEZERO(left + bw - fullgeom.width));
+		GEZERO(bw.right - right - GEZERO(left + bw.right - fullgeom.width));
 	int32_t border_right_height =
 		GEZERO(fullgeom.height - 2 * config.border_radius -
 			   GEZERO((top + bottom) - config.border_radius));
 
 	int32_t border_down_x =
 		GEZERO(config.border_radius + GEZERO(left - config.border_radius));
-	int32_t border_down_y =
-		GEZERO(fullgeom.height - bw) + GEZERO(top + bw - fullgeom.height);
+	int32_t border_down_y = GEZERO(fullgeom.height - bw.bottom) +
+							GEZERO(top + bw.bottom - fullgeom.height);
 
-	int32_t border_right_x =
-		GEZERO(fullgeom.width - bw) + GEZERO(left + bw - fullgeom.width);
+	int32_t border_right_x = GEZERO(fullgeom.width - bw.right) +
+							 GEZERO(left + bw.right - fullgeom.width);
 	int32_t border_right_y =
 		GEZERO(config.border_radius + GEZERO(top - config.border_radius));
 
@@ -628,37 +630,39 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 			: set_client_corner_location(c);
 
 	if (hit_no_border && config.smartgaps) {
-		c->bw = 0;
+		c->bw = client_bw_uniform(0);
 		c->fake_no_border = true;
 	} else if (hit_no_border && !config.smartgaps) {
 		wlr_scene_rect_set_size(c->border, 0, 0);
-		wlr_scene_node_set_position(&c->scene_surface->node, c->bw, c->bw);
+		wlr_scene_node_set_position(&c->scene_surface->node, c->bw.left,
+									c->bw.top);
 		c->fake_no_border = true;
 		return;
 	} else if (!c->isfullscreen && VISIBLEON(c, c->mon)) {
-		c->bw = c->isnoborder ? 0 : config.borderpx;
+		c->bw = client_bw_uniform(c->isnoborder ? 0 : config.borderpx);
 		c->fake_no_border = false;
 	}
 
 	struct wlr_box cur = c->animation.current;
-	int32_t bw = (int32_t)c->bw;
+	struct client_bw bw = c->bw;
 	int32_t left = offsets.x, right = offsets.width, top = offsets.y,
 			bottom = offsets.height;
 
-	int32_t inner_surface_width = GEZERO(cur.width - 2 * bw);
-	int32_t inner_surface_height = GEZERO(cur.height - 2 * bw);
-	int32_t inner_surface_x = GEZERO(bw - left);
-	int32_t inner_surface_y = GEZERO(bw - top);
+	int32_t inner_surface_width = GEZERO(cur.width - bw.left - bw.right);
+	int32_t inner_surface_height = GEZERO(cur.height - bw.top - bw.bottom);
+	int32_t inner_surface_x = GEZERO(bw.left - left);
+	int32_t inner_surface_y = GEZERO(bw.top - top);
 
 	int32_t rect_x = left;
 	int32_t rect_y = top;
 	int32_t rect_width = GEZERO(cur.width - left - right);
 	int32_t rect_height = GEZERO(cur.height - top - bottom);
 
-	if (left > c->bw)
-		inner_surface_width = inner_surface_width - left + bw;
-	if (top > c->bw)
-		inner_surface_height = inner_surface_height - top + bw;
+	/* Guard and body folded into one expression. The guard used to read
+	 * c->bw while the body read the local alias, which is exactly the shape
+	 * that lets a per-edge pass give the two of them different edges. */
+	inner_surface_width -= GEZERO(left - bw.left);
+	inner_surface_height -= GEZERO(top - bw.top);
 	if (right > 0)
 		inner_surface_width = MANGO_MIN(cur.width, inner_surface_width + right);
 	if (bottom > 0)
@@ -671,7 +675,7 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 		.corners = current_corner_location,
 	};
 
-	wlr_scene_node_set_position(&c->scene_surface->node, c->bw, c->bw);
+	wlr_scene_node_set_position(&c->scene_surface->node, bw.left, bw.top);
 	wlr_scene_rect_set_size(c->border, rect_width, rect_height);
 	wlr_scene_node_set_position(&c->border->node, rect_x, rect_y);
 	wlr_scene_rect_set_corner_radii(c->border, current_corner_location);
@@ -686,29 +690,41 @@ struct ivec2 clip_to_hide(Client *c, struct wlr_box *clip_box,
 		!c->animation.tagouting)
 		return offset;
 
-	int32_t bw = (int32_t)c->bw;
+	struct client_bw bw = c->bw;
 	int32_t left = offsets.x, right = offsets.width, top = offsets.y,
 			bottom = offsets.height;
 
+	/* The `+ bias` in the hide test below exists only to cancel the `- bw`
+	 * that one of the branches introduced, so each branch carries its own
+	 * edge out. With no branch taken there is nothing to cancel, and
+	 * MANGO_MAX reproduces the old scalar exactly for a uniform width. */
+	int32_t width_bias = MANGO_MAX(bw.left, bw.right);
+	int32_t height_bias = MANGO_MAX(bw.top, bw.bottom);
+
 	if (left > 0) {
-		offset.x = GEZERO(left - bw);
+		width_bias = bw.left;
+		offset.x = GEZERO(left - bw.left);
 		clip_box->x += offset.x;
 		clip_box->width -= offset.x;
 	} else if (right > 0) {
-		offset.width = GEZERO(right - bw);
+		width_bias = bw.right;
+		offset.width = GEZERO(right - bw.right);
 		clip_box->width -= offset.width;
 	}
 
 	if (top > 0) {
-		offset.y = GEZERO(top - bw);
+		height_bias = bw.top;
+		offset.y = GEZERO(top - bw.top);
 		clip_box->y += offset.y;
 		clip_box->height -= offset.y;
 	} else if (bottom > 0) {
-		offset.height = GEZERO(bottom - bw);
+		height_bias = bw.bottom;
+		offset.height = GEZERO(bottom - bw.bottom);
 		clip_box->height -= offset.height;
 	}
 
-	if ((clip_box->width + bw <= 0 || clip_box->height + bw <= 0) &&
+	if ((clip_box->width + width_bias <= 0 ||
+		 clip_box->height + height_bias <= 0) &&
 		(ISSCROLLTILED(c) || c->animation.tagouting || c->animation.tagining)) {
 		c->is_clip_to_hide = true;
 		wlr_scene_node_set_enabled(&c->scene->node, false);
@@ -741,12 +757,12 @@ void client_set_drop_area(Client *c) {
 		first_draw = true;
 	}
 
-	int32_t bw = (int32_t)c->bw;
-	int32_t client_width = c->geom.width - 2 * bw;
-	int32_t client_height = c->geom.height - 2 * bw;
+	struct client_bw bw = c->bw;
+	int32_t client_width = c->geom.width - bw.left - bw.right;
+	int32_t client_height = c->geom.height - bw.top - bw.bottom;
 
-	double rel_x = cursor->x - c->geom.x - bw;
-	double rel_y = cursor->y - c->geom.y - bw;
+	double rel_x = cursor->x - c->geom.x - bw.left;
+	double rel_y = cursor->y - c->geom.y - bw.top;
 
 	struct wlr_box drop_box;
 	const Layout *cur_layout = c->mon->pertag->ltidxs[c->mon->pertag->curtag];
@@ -759,28 +775,28 @@ void client_set_drop_area(Client *c) {
 		if (split_h) {
 			if (rel_x < client_width * 0.5) {
 				drop_direction = LEFT;
-				drop_box.x = bw;
-				drop_box.y = bw;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top;
 				drop_box.width = (int32_t)(client_width * ratio);
 				drop_box.height = client_height;
 			} else {
 				drop_direction = RIGHT;
-				drop_box.x = bw + (int32_t)(client_width * ratio);
-				drop_box.y = bw;
+				drop_box.x = bw.left + (int32_t)(client_width * ratio);
+				drop_box.y = bw.top;
 				drop_box.width = client_width - (int32_t)(client_width * ratio);
 				drop_box.height = client_height;
 			}
 		} else {
 			if (rel_y < client_height * 0.5) {
 				drop_direction = UP;
-				drop_box.x = bw;
-				drop_box.y = bw;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top;
 				drop_box.width = client_width;
 				drop_box.height = (int32_t)(client_height * ratio);
 			} else {
 				drop_direction = DOWN;
-				drop_box.x = bw;
-				drop_box.y = bw + (int32_t)(client_height * ratio);
+				drop_box.x = bw.left;
+				drop_box.y = bw.top + (int32_t)(client_height * ratio);
 				drop_box.width = client_width;
 				drop_box.height =
 					client_height - (int32_t)(client_height * ratio);
@@ -792,20 +808,20 @@ void client_set_drop_area(Client *c) {
 			if (c->mon->visible_tiling_clients == 1) {
 				if (rel_x < client_width * 0.5) {
 					drop_direction = LEFT;
-					drop_box.x = bw;
-					drop_box.y = bw;
+					drop_box.x = bw.left;
+					drop_box.y = bw.top;
 					drop_box.width = client_width / 2;
 					drop_box.height = client_height;
 				} else {
 					drop_direction = RIGHT;
-					drop_box.x = bw + client_width / 2;
-					drop_box.y = bw;
+					drop_box.x = bw.left + client_width / 2;
+					drop_box.y = bw.top;
 					drop_box.width = client_width / 2;
 					drop_box.height = client_height;
 				}
 			} else {
-				drop_box.x = bw;
-				drop_box.y = bw;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top;
 				drop_box.width = client_width;
 				drop_box.height = client_height;
 				drop_direction = UNDIR;
@@ -813,14 +829,14 @@ void client_set_drop_area(Client *c) {
 		} else {
 			if (rel_y < client_height * 0.5) {
 				drop_direction = UP;
-				drop_box.x = bw;
-				drop_box.y = bw;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top;
 				drop_box.width = client_width;
 				drop_box.height = client_height / 2;
 			} else {
 				drop_direction = DOWN;
-				drop_box.x = bw;
-				drop_box.y = bw + client_height / 2;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top + client_height / 2;
 				drop_box.width = client_width;
 				drop_box.height = client_height / 2;
 			}
@@ -831,20 +847,20 @@ void client_set_drop_area(Client *c) {
 			if (c->mon->visible_tiling_clients == 1) {
 				if (rel_y < client_height * 0.5) {
 					drop_direction = UP;
-					drop_box.x = bw;
-					drop_box.y = bw;
+					drop_box.x = bw.left;
+					drop_box.y = bw.top;
 					drop_box.width = client_width;
 					drop_box.height = client_height / 2;
 				} else {
 					drop_direction = DOWN;
-					drop_box.x = bw;
-					drop_box.y = bw + client_height / 2;
+					drop_box.x = bw.left;
+					drop_box.y = bw.top + client_height / 2;
 					drop_box.width = client_width;
 					drop_box.height = client_height / 2;
 				}
 			} else {
-				drop_box.x = bw;
-				drop_box.y = bw;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top;
 				drop_box.width = client_width;
 				drop_box.height = client_height;
 				drop_direction = UNDIR;
@@ -852,14 +868,14 @@ void client_set_drop_area(Client *c) {
 		} else {
 			if (rel_x < client_width * 0.5) {
 				drop_direction = LEFT;
-				drop_box.x = bw;
-				drop_box.y = bw;
+				drop_box.x = bw.left;
+				drop_box.y = bw.top;
 				drop_box.width = client_width / 2;
 				drop_box.height = client_height;
 			} else {
 				drop_direction = RIGHT;
-				drop_box.x = bw + client_width / 2;
-				drop_box.y = bw;
+				drop_box.x = bw.left + client_width / 2;
+				drop_box.y = bw.top;
 				drop_box.width = client_width / 2;
 				drop_box.height = client_height;
 			}
@@ -873,26 +889,26 @@ void client_set_drop_area(Client *c) {
 		if (dist_left <= dist_right && dist_left <= dist_top &&
 			dist_left <= dist_bottom) {
 			drop_direction = LEFT;
-			drop_box.x = bw;
-			drop_box.y = bw;
+			drop_box.x = bw.left;
+			drop_box.y = bw.top;
 			drop_box.width = client_width / 2;
 			drop_box.height = client_height;
 		} else if (dist_right <= dist_top && dist_right <= dist_bottom) {
 			drop_direction = RIGHT;
-			drop_box.x = bw + client_width / 2;
-			drop_box.y = bw;
+			drop_box.x = bw.left + client_width / 2;
+			drop_box.y = bw.top;
 			drop_box.width = client_width / 2;
 			drop_box.height = client_height;
 		} else if (dist_top <= dist_bottom) {
 			drop_direction = UP;
-			drop_box.x = bw;
-			drop_box.y = bw;
+			drop_box.x = bw.left;
+			drop_box.y = bw.top;
 			drop_box.width = client_width;
 			drop_box.height = client_height / 2;
 		} else {
 			drop_direction = DOWN;
-			drop_box.x = bw;
-			drop_box.y = bw + client_height / 2;
+			drop_box.x = bw.left;
+			drop_box.y = bw.top + client_height / 2;
 			drop_box.width = client_width;
 			drop_box.height = client_height / 2;
 		}
@@ -1192,8 +1208,8 @@ void init_fadeout_client(Client *c) {
 		/* overview 中关闭：fadeout 快照基于已缩放的卡片树。
 		 * 快照按节点坐标累加，卡片树坐标只是相对 (bw,bw)，直接快照会落在
 		 * 层原点附近；先临时把卡片树摆到卡片绝对屏幕坐标再快照 */
-		int32_t abs_x = c->animation.current.x + (int32_t)c->bw;
-		int32_t abs_y = c->animation.current.y + (int32_t)c->bw;
+		int32_t abs_x = c->animation.current.x + c->bw.left;
+		int32_t abs_y = c->animation.current.y + c->bw.top;
 		wlr_scene_node_set_position(&c->ov_card_tree->node, abs_x, abs_y);
 		fadeout_client->scene =
 			wlr_scene_tree_snapshot(&c->ov_card_tree->node, layers[LyrFadeOut]);
@@ -1333,8 +1349,9 @@ void resize(Client *c, struct wlr_box geo, int32_t interact) {
 
 	if (is_scroller_layout(c->mon) && (!c->isfloating || c == grabc)) {
 		c->geom = geo;
-		c->geom.width = MANGO_MAX(1 + 2 * (int32_t)c->bw, c->geom.width);
-		c->geom.height = MANGO_MAX(1 + 2 * (int32_t)c->bw, c->geom.height);
+		c->geom.width = MANGO_MAX(1 + c->bw.left + c->bw.right, c->geom.width);
+		c->geom.height =
+			MANGO_MAX(1 + c->bw.top + c->bw.bottom, c->geom.height);
 	} else {
 		c->geom = geo;
 		applybounds(c, bbox);
@@ -1377,17 +1394,18 @@ void resize(Client *c, struct wlr_box geo, int32_t interact) {
 		c->animainit_geom = c->animation.current;
 
 	if (c->isnoborder || c->iskilling)
-		c->bw = 0;
+		c->bw = client_bw_uniform(0);
 
 	bool hit_no_border = check_hit_no_border(c);
 	if (hit_no_border && config.smartgaps) {
-		c->bw = 0;
+		c->bw = client_bw_uniform(0);
 		c->fake_no_border = true;
 	}
 
 	if (!c->mon->isoverview)
-		c->configure_serial = client_set_size(c, c->geom.width - 2 * c->bw,
-											  c->geom.height - 2 * c->bw);
+		c->configure_serial =
+			client_set_size(c, c->geom.width - c->bw.left - c->bw.right,
+							c->geom.height - c->bw.top - c->bw.bottom);
 
 	if (c->configure_serial != 0)
 		c->mon->resizing_count_pending++;
