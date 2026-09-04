@@ -2,8 +2,8 @@
 
 **Date**: 2026-09-04 | **Branch**: `001-scriptable-decorations` | **Tasks**: 101 of 103
 
-This is T097. It says what was verified, by which gate, and — at greater length,
-because it is the part that matters — what was not.
+This is T097. It says what was verified and by which gate. It then says, at
+greater length because that is the part that matters, what was not.
 
 ---
 
@@ -23,18 +23,25 @@ focusborderpx=3     ->  focused draws 3, unfocused draws no border pixels,
                         and neither window's geometry moves
 ```
 
-`Client.bw` became `struct client_bw { int32_t top, right, bottom, left; }`
-across 151 per-edge accesses. `borderpx`, `focusborderpx` and `urgentborderpx`
-take 1, 2 or 4 integers in CSS order, comma or space separated, plus twelve
-`*_top/_right/_bottom/_left` keys — the shape Nix's `flattenAttrs` produces, so
-the Nix path needs no module change.
+`Client.bw` became `struct client_bw { int32_t top, right, bottom, left; }`,
+reached through 198 per-edge accesses across four files
+(`grep -rhoE '\bbw\.(top|right|bottom|left)\b' src/ | wc -l`; 96 in
+`animation/client.h`, 52 in `client/client.h`, 44 in `mango.c`, 6 in
+`overview/overview.h`). The figure of 151 in an earlier draft was measured
+when the conversion landed and did not track the leaves that came after it.
+`borderpx`, `focusborderpx` and `urgentborderpx` take 1, 2 or 4 integers in
+CSS order, comma or space separated, plus twelve
+`*_top/_right/_bottom/_left` keys. That is the shape Nix's `flattenAttrs`
+produces, so the Nix path needs no module change.
 
 **US2, scripted decorations.** `mango.deco.attach` puts a script-drawn canvas
 above or below a window's content. A 34-method drawing context, patterns with
 `__gc`, and additive hook registration with `mango.off`.
 
-**US3, shapes and colour.** 23 AwesomeWM shapes vendored at a pinned commit,
-behind a mango-owned wrapper, plus a reimplemented colour parser.
+**US3, shapes and colour.** 23 functions vendored from AwesomeWM's shape module
+at a pinned commit: 22 painters and the `transform` helper. They sit behind a
+mango-owned wrapper that counts what it re-exports at load time and fails
+loudly if a re-vendor loses one. Colour parsing is reimplemented, not vendored.
 
 **US4, motion.** A settle animation with per-decoration delay and duration, a
 drift-threshold repaint capped per gesture, and a per-frame paint budget.
@@ -54,17 +61,21 @@ socket namespace, and no access to the operator's config. It cannot take an
 output, grab an input device, or reach the live session.
 
 That is a stronger reading of the gates than the guest procedure gave. Captures
-are **byte-reproducible across compositor launches** — three independent runs of
-one scenario produce one sha256 and zero differing pixels — so SC-003's
+are **byte-reproducible across compositor launches**. Three independent runs of
+one scenario produce one sha256 and zero differing pixels, so SC-003's
 "pixel-identical output" is a `sha256sum` comparison rather than a human
 comparing screenshots. Every scenario also records exact per-window geometry
 from `mmsg get all-clients`, so a reflow that a colour change could disguise
 still moves a number.
 
-**Ten suites, 115 gates, 13 ledgers.** `tools/gate-all.sh` runs everything
-together under 16 busy threads. `tools/verify-gates.sh` re-executes every
-ledger from a reset state, because `gate-check.mjs` does not re-run a check
-whose box is already ticked.
+**Ten suites, 114 gates, 13 ledgers, all met.** `tools/gate-all.sh` runs
+everything together under 16 busy threads. `tools/verify-gates.sh` re-executes
+every ledger from a reset state, because `gate-check.mjs` does not re-run a
+check whose box is already ticked. The final run reports `VERIFY-GATES: every
+ledger fully met`, with per-ledger counts summing to 114 and no `ABANDON`.
+An earlier count of 115 was one too many: the blanket reset that produced it
+matched a checkbox quoted inside a sentence in `l4-motion.md` and counted the
+prose as a gate. The reset is now anchored to lines that start a gate.
 
 The private `HOME` is load-bearing, not tidiness. Early in the work a test
 instance started with the real `HOME` ran the operator's `exec-once` lines, one
@@ -139,7 +150,7 @@ build-time validation.
 That last one is the characteristic failure of parallel work: the bindings leaf
 rejected `settle` because at the time no task gave a decoration its own clock,
 and the motion leaf then built exactly that. Both were locally correct. An audit
-of all 32 `Decoration` fields and all 12 documented spec fields found no other
+of all 27 `Decoration` fields and all 12 `DecorationSpec` fields found no other
 instance.
 
 ---

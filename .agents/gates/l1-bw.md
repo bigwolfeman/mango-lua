@@ -37,10 +37,10 @@ prove the change is invisible. No configuration, no rendering change yet.
   EXPECT: GATE: identical to tools/gate-baseline/manifest.txt
   EVIDENCE: GATE: identical to tools/gate-baseline/manifest.txt
 
-- [ ] G7: formatting is clean, so the diff is reviewable
+- [x] G7: formatting is clean, so the diff is reviewable
   CHECK: rm -rf /tmp/fmt-l1bw && cp -a src /tmp/fmt-l1bw && ./format.sh >/dev/null 2>&1 && diff -rq /tmp/fmt-l1bw src | wc -l
   EXPECT: /^0\s*$/m
-  EVIDENCE: pending
+  EVIDENCE: 0
   NOTE: the first version of this CHECK was `git diff --stat -- src/ | tail -1`
     against /changed/, which asserted that a diff *exists*. That was true while
     this leaf held uncommitted work and became false the moment the tree was

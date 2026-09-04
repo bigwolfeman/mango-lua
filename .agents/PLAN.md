@@ -520,3 +520,51 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   local variables inside a function rather than struct fields, which is worth
   recording: a crude audit that reports nothing is indistinguishable from a
   careful one until you check what it actually matched.
+
+- 2026-09-04 **Final verification: 13 of 13 ledgers, 114 of 114 gates met, no
+  ABANDON.** `tools/verify-gates.sh` unticked every gate that carries a CHECK
+  and re-executed it, then reported `VERIFY-GATES: every ledger fully met`.
+  Per-ledger counts: l1-bw 8, l1-cairo 8, l1-file 5, l1-vendor 7, l2-border 8,
+  l2-canvas 10, l2-config 8, l2-hook 10, l3-lua 13, l3-shape 7, l4-motion 9,
+  l5-polish 10, wave0 11. They sum to 114, which equals the number of gate
+  lines in `.agents/gates/`, so no ledger reported a gate it does not have.
+  `src/` is clean after the run, which matters because the edge-mapping probe
+  patches `src/mango.c` and rebuilds twice.
+
+  Reaching that took three fixes to the verification tooling itself, all of
+  them the same shape: a check that had stopped measuring its own claim.
+
+  `tools/probe/curve-probe.c` no longer compiled. It splices three functions
+  out of `src/animation/common.h` verbatim, and the settle work added a
+  `DECOSETTLE` curve type, so the splice referenced an enum member, a config
+  field and a baked-points global the probe's stand-ins did not declare. The
+  binary from the previous build survived and still printed the correct T082
+  answer, so the gate's second half looked healthy while its first half was
+  failing. `build-curve-probe.sh` now deletes the binary before compiling.
+  A probe that can outlive its own build is not a probe.
+
+  `l1-bw` G7 claimed "formatting is clean" and checked that `git diff --stat`
+  reported a change. That asserted the opposite of the claim, and passed only
+  while the leaf held uncommitted work. It now snapshots `src/`, runs
+  `format.sh`, and requires zero differing files. Falsified before being
+  trusted: an unformatted function appended to `src/deco/border.h` makes it
+  report 1, reverting returns 0.
+
+  The reset in `verify-gates.sh` is anchored to lines that start a gate. An
+  earlier blanket version rewrote every `- [x]` in a file, including one quoted
+  inside a sentence in `l4-motion.md` that explains gate-check.mjs's re-run
+  rule. That single corrupted line is also where the phantom 115th gate came
+  from: the blanket reset counted the prose as a gate. The sentence is
+  restored and the count is 114.
+
+- 2026-09-04 **Report audit against the tree, not against memory.** Re-measured
+  every number in `completion-report.md`. Confirmed: 101 of 103 tasks, 13
+  ledgers, ten suites, twelve per-edge config keys, a 34-method drawing
+  context, 256 canvas slots, 23 vendored shape functions, `nix/hm-modules.nix`
+  line 235 as the validation call site. Three claims were wrong and are fixed:
+  115 gates is 114; "151 per-edge accesses" is 198, because that figure was
+  measured when the conversion landed and did not track the leaves after it;
+  "32 `Decoration` fields" is 27, an error introduced by an audit whose struct
+  boundary swallowed `DecorationSpec` as well. `DecorationSpec` really does
+  have the 12 fields claimed beside it. The "23 shapes" figure is right but
+  imprecise, and now reads 22 painters plus the `transform` helper.
