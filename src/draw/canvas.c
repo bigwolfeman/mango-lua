@@ -135,25 +135,34 @@ static void canvas_damage_to_buffer(const MangoCanvas *canvas, float scale,
 	}
 }
 
-bool mango_canvas_render(MangoCanvas *canvas, int32_t logical_width,
-						 int32_t logical_height, float scale) {
+bool mango_canvas_wants_render(const MangoCanvas *canvas, int32_t logical_width,
+							   int32_t logical_height, float scale) {
 	if (!canvas || canvas->disabled || !canvas->paint_fn)
 		return false;
 
 	if (logical_width < 1 || logical_height < 1 || !(scale > 0.0f))
 		return false;
 
+	if (canvas_to_pixels(logical_width, scale) < 1 ||
+		canvas_to_pixels(logical_height, scale) < 1)
+		return false;
+
+	return canvas->dirty || logical_width != canvas->logical_width ||
+		   logical_height != canvas->logical_height || scale != canvas->scale;
+}
+
+bool mango_canvas_render(MangoCanvas *canvas, int32_t logical_width,
+						 int32_t logical_height, float scale) {
+	if (!mango_canvas_wants_render(canvas, logical_width, logical_height,
+								   scale))
+		return false;
+
 	int32_t pixel_width = canvas_to_pixels(logical_width, scale);
 	int32_t pixel_height = canvas_to_pixels(logical_height, scale);
-	if (pixel_width < 1 || pixel_height < 1)
-		return false;
 
 	bool geometry_changed = logical_width != canvas->logical_width ||
 							logical_height != canvas->logical_height ||
 							scale != canvas->scale;
-
-	if (!canvas->dirty && !geometry_changed)
-		return false;
 
 	/* Partial damage needs the same wrapper on both sides of the repaint. A
 	 * surface that changes pixel size is reallocated inside begin(), which

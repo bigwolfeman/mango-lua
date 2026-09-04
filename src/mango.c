@@ -219,7 +219,21 @@ enum {
 }; /* EWMH atoms */
 #endif
 enum { UP, DOWN, LEFT, RIGHT, UNDIR }; /* smartmovewin */
-enum { NONE, OPEN, MOVE, CLOSE, TAG, FOCUS, OPAFADEIN, OPAFADEOUT, OVERVIEW };
+/* Animation action indices. DECOSETTLE is appended, never inserted: the
+ * value selects a baked curve table by identity, and renumbering the
+ * existing entries would silently repoint every c->animation.action. */
+enum {
+	NONE,
+	OPEN,
+	MOVE,
+	CLOSE,
+	TAG,
+	FOCUS,
+	OPAFADEIN,
+	OPAFADEOUT,
+	OVERVIEW,
+	DECOSETTLE
+};
 enum { UNFOLD, FOLD, INVALIDFOLD };
 enum { PREV, NEXT };
 enum { STATE_UNSPECIFIED = 0, STATE_ENABLED, STATE_DISABLED };
@@ -322,6 +336,52 @@ struct mango_opacity_animation {
 	float target_border_color[4];
 	float initial_border_color[4];
 };
+
+/* The post-motion decoration transition (data-model E-05).
+ *
+ * Modelled on struct mango_opacity_animation above, which is the only other
+ * animation that owns its own clock: it is driven from client_draw_frame()
+ * every frame rather than through the c->need_output_flush gate, so it still
+ * ticks once the window has stopped moving, which is precisely when it runs.
+ *
+ * `initial` and `target` are window boxes in layout coordinates. While the
+ * settle runs, decorations are placed against the interpolated box instead of
+ * c->animation.current, which is what makes them trail the window.
+ *
+ * The delay is NOT folded into the progress value. find_animation_curve_at()
+ * returns baked_points[1].y - 0.0117, not zero - for every t <= 0, measured by
+ * tools/probe/curve-probe.c, so a negative t would start the transition 1.2%
+ * of the way in. client_settle_progress() skips the easing call entirely while
+ * elapsed is below the delay (research D-08).
+ */
+typedef struct {
+	bool running;
+	bool waiting; /* inside the delay window, before the curve starts */
+	uint32_t time_started;
+	int32_t delay;	  /* ms, clamped to [0, 500] */
+	int32_t duration; /* ms, clamped to [0, 2000] */
+	int32_t curve;	  /* animation action index selecting a baked curve */
+
+	struct wlr_box initial, target;
+
+	/* The window box the decorations were last actually placed against, and
+	 * the only honest source for `initial`.
+	 *
+	 * Every path that ends motion assigns c->animation.current = c->geom
+	 * *before* the settle can be armed, so reading animation.current at arm
+	 * time reads the destination and the settle interpolates a box to itself.
+	 * This is written once per frame by client_draw_decorations(), which is
+	 * the code that placed them, so it is what was on screen rather than what
+	 * the geometry has since become. */
+	struct wlr_box placed_against;
+	bool placed_against_valid;
+	bool target_valid; /* `target` names a box a previous arm chose */
+	/* This client was the drag target on the previous frame. A drag is one
+	 * gesture however many resize() calls it is made of, and FR-023's cap is
+	 * per gesture "regardless of that gesture's duration", so the falling edge
+	 * of this flag is where a drag's gesture ends. */
+	bool was_grabbed;
+} SettleAnimation;
 
 typedef struct {
 	float width_scale;
@@ -470,6 +530,7 @@ struct Client {
 	bool need_output_flush;
 	struct mango_animation animation;
 	struct mango_opacity_animation opacity_animation;
+	SettleAnimation settle; /* decoration trail, deco/settle.h */
 	int32_t isterm, noswallow;
 	int32_t allow_csd;
 	int32_t force_fakemaximize;
@@ -1114,6 +1175,7 @@ struct dvec2 *baked_points_close;
 struct dvec2 *baked_points_focus;
 struct dvec2 *baked_points_opafadein;
 struct dvec2 *baked_points_opafadeout;
+struct dvec2 *baked_points_decosettle;
 
 static struct wl_event_source *hide_cursor_source;
 static struct wl_event_source *keep_idle_inhibit_source;
@@ -1161,6 +1223,7 @@ struct Pertag {
 #include "config/parse_config.h"
 #include "deco/border.h"
 #include "deco/decoration.h"
+#include "deco/settle.h"
 
 static struct wl_signal mango_print_status;
 
@@ -5646,6 +5709,11 @@ void rendermon(struct wl_listener *listener, void *data) {
 
 	if (!m->wlr_output->enabled || !allow_frame_scheduling)
 		return;
+
+	/* FR-024: the ceiling is per output frame, so it is spent from zero here
+	 * and nowhere else. Decorations on every client on this output share it,
+	 * which is what makes it a frame budget rather than a per-window one. */
+	deco_paint_budget_spent = 0;
 
 	// 绘制层和淡出效果
 	for (i = 0; i < LENGTH(m->layers); i++) {

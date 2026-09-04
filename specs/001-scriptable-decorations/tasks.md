@@ -257,15 +257,15 @@ optionally a beat behind.
 eases into place afterwards, with a configured delay visibly taking effect.
 
 - [x] T082 [US4] **First**: write a five-line harness confirming `find_animation_curve_at()` returns a small positive value rather than zero for negative input. This was traced by hand through the binary search, never executed, and the entire delay design depends on it (research D-08)
-- [ ] T083 [US4] Add `SettleAnimation` to `Client` in `src/mango.c` per data-model E-05, modelled on `struct mango_opacity_animation` which is the only existing animation owning its own clock
-- [ ] T084 [US4] Add the settle config keys to `src/config/parse_config.h` per `contracts/config-keys.md` §2, reusing `parse_double_array` for the curve and clamping the delay to `[0,500]`
-- [ ] T085 [US4] Implement the tick as `client_apply_decoration_settle(c)` and call it from `client_draw_frame()` at `src/animation/client.h:1621`, alongside `client_apply_focus_opacity`, OR-ing into the return value. **Not** from `client_apply_clip`, which is gated behind `need_output_flush` and is therefore never called once motion ends (research D-07)
-- [ ] T086 [US4] Gate the delay **before** the easing call — skip the tick entirely while elapsed is below the delay. Never fold the delay into the progress value
-- [ ] T087 [US4] Trigger the settle from the completion block at `src/animation/client.h:1145`, **and** from the two paths that never reach it: the `animations=false` branch at `:1612-1619`, and the `grabc` path in `resize()` at `:1395-1415`. A settle hooked only to the completion block silently does nothing while dragging (research D-09)
-- [ ] T088 [US4] Order the settle **before** `client_draw_border`, which mutates `c->bw` in place and whose result `client_draw_shadow`, `client_draw_shield` and `client_draw_blur` all read
-- [ ] T089 [US4] Implement stretch axes and the drift-threshold repaint: a stretchable decoration scales its node for free; a non-stretchable one repaints when size drifts past `deco_repaint_threshold`, capped at 5 repaints per gesture (FR-023)
-- [ ] T090 [US4] Implement the per-frame paint budget: beyond `deco_paint_budget`, defer repaints to a later frame and log a warning naming the decoration. Frame rate always wins over freshness (FR-024)
-- [ ] T091 [US4] Gate 8: decorations on every visible window; confirm the delay is visibly honoured, a full-screen-to-minimum drag repaints at most 5 times counted from an instrumented log line, and no frames drop at 144 Hz. **Include the `grabc` drag and `animations=false` cases from T087**
+- [x] T083 [US4] Add `SettleAnimation` to `Client` in `src/mango.c` per data-model E-05, modelled on `struct mango_opacity_animation` which is the only existing animation owning its own clock
+- [x] T084 [US4] Add the settle config keys to `src/config/parse_config.h` per `contracts/config-keys.md` §2, reusing `parse_double_array` for the curve and clamping the delay to `[0,500]`
+- [x] T085 [US4] Implement the tick as `client_apply_decoration_settle(c)` and call it from `client_draw_frame()` at `src/animation/client.h:1621`, alongside `client_apply_focus_opacity`, OR-ing into the return value. **Not** from `client_apply_clip`, which is gated behind `need_output_flush` and is therefore never called once motion ends (research D-07)
+- [x] T086 [US4] Gate the delay **before** the easing call — skip the tick entirely while elapsed is below the delay. Never fold the delay into the progress value
+- [x] T087 [US4] Trigger the settle from the completion block at `src/animation/client.h:1145`, **and** from the two paths that never reach it: the `animations=false` branch at `:1612-1619`, and the `grabc` path in `resize()` at `:1395-1415`. A settle hooked only to the completion block silently does nothing while dragging (research D-09)
+- [x] T088 [US4] Order the settle **before** `client_draw_border`, which mutates `c->bw` in place and whose result `client_draw_shadow`, `client_draw_shield` and `client_draw_blur` all read
+- [x] T089 [US4] Implement stretch axes and the drift-threshold repaint: a stretchable decoration scales its node for free; a non-stretchable one repaints when size drifts past `deco_repaint_threshold`, capped at 5 repaints per gesture (FR-023)
+- [x] T090 [US4] Implement the per-frame paint budget: beyond `deco_paint_budget`, defer repaints to a later frame and log a warning naming the decoration. Frame rate always wins over freshness (FR-024)
+- [x] T091 [US4] Gate 8: decorations on every visible window; confirm the delay is visibly honoured, a full-screen-to-minimum drag repaints at most 5 times counted from an instrumented log line, and no frames drop at 144 Hz. **Include the `grabc` drag and `animations=false` cases from T087**
 
 **Checkpoint**: US4 complete. All four stories delivered.
 

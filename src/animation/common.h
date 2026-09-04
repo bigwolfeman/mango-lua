@@ -15,6 +15,8 @@ struct dvec2 calculate_animation_curve_at(double t, int32_t type) {
 		animation_curve = config.animation_curve_opafadein;
 	} else if (type == OPAFADEOUT) {
 		animation_curve = config.animation_curve_opafadeout;
+	} else if (type == DECOSETTLE) {
+		animation_curve = config.deco_settle_curve;
 	} else {
 		animation_curve = config.animation_curve_move;
 	}
@@ -46,6 +48,8 @@ void init_baked_points(void) {
 		calloc(BAKED_POINTS_COUNT, sizeof(*baked_points_opafadein));
 	baked_points_opafadeout =
 		calloc(BAKED_POINTS_COUNT, sizeof(*baked_points_opafadeout));
+	baked_points_decosettle =
+		calloc(BAKED_POINTS_COUNT, sizeof(*baked_points_decosettle));
 
 	for (int32_t i = 0; i < BAKED_POINTS_COUNT; i++) {
 		baked_points_move[i] = calculate_animation_curve_at(
@@ -75,6 +79,10 @@ void init_baked_points(void) {
 		baked_points_opafadeout[i] = calculate_animation_curve_at(
 			(double)i / (BAKED_POINTS_COUNT - 1), OPAFADEOUT);
 	}
+	for (int32_t i = 0; i < BAKED_POINTS_COUNT; i++) {
+		baked_points_decosettle[i] = calculate_animation_curve_at(
+			(double)i / (BAKED_POINTS_COUNT - 1), DECOSETTLE);
+	}
 }
 
 double find_animation_curve_at(double t, int32_t type) {
@@ -97,6 +105,8 @@ double find_animation_curve_at(double t, int32_t type) {
 		baked_points = baked_points_opafadein;
 	} else if (type == OPAFADEOUT) {
 		baked_points = baked_points_opafadeout;
+	} else if (type == DECOSETTLE) {
+		baked_points = baked_points_decosettle;
 	} else {
 		baked_points = baked_points_move;
 	}

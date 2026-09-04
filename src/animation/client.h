@@ -1008,6 +1008,13 @@ void client_apply_clip(Client *c, float factor) {
 		client_get_clip(c, &clip_box);
 		surface_clip_offset = clip_to_hide(c, &clip_box, offsets);
 
+		/* T087, path 2 of 3: with animations off nothing ever reaches the
+		 * completion block above, and the geometry snaps here in one frame.
+		 * Armed before client_draw_border(), which T088 requires and which is
+		 * also simply where it has to be: client_draw_decorations() below reads
+		 * the settle box this call seeds. */
+		client_settle_arm(c, "animations-off");
+
 		client_draw_border(c, offsets);
 		current_corner_location = set_client_corner_location(c);
 		client_draw_shadow(c, offsets);
@@ -1224,6 +1231,8 @@ void client_animation_next_tick(Client *c) {
 			wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
 
 		c->need_output_flush = false;
+		/* T087, path 1 of 3: the animated motion reached its end. */
+		client_settle_arm(c, "animation-complete");
 	}
 }
 
@@ -1462,6 +1471,20 @@ void resize(Client *c, struct wlr_box geo, int32_t interact) {
 			c->geom;
 		wlr_scene_node_set_position(&c->scene->node, c->geom.x, c->geom.y);
 
+		/* T087, path 3 of 3: a drag. This path clears animation.running and
+		 * returns without ever reaching the completion block, so a settle
+		 * hooked only there does nothing for the whole gesture.
+		 *
+		 * Re-arming on every drag step is the intended behaviour, not a
+		 * restart artifact: each arm seeds `initial` from where the
+		 * decorations currently are, so they trail one step behind the pointer
+		 * and the final step's clock is the one that runs out (E-05).
+		 *
+		 * Ordered before client_draw_border(), per T088: that call mutates
+		 * c->bw in place and client_draw_shadow(), client_draw_shield() and
+		 * client_draw_blur() below all read the result. */
+		client_settle_arm(c, "grab-drag");
+
 		client_draw_border(c, offsets);
 		client_get_clip(c, &clip);
 		client_draw_groupbar(c, offsets);
@@ -1672,8 +1695,25 @@ bool client_draw_frame(Client *c) {
 	if (client_border_needs_relayout(c))
 		c->need_output_flush = true;
 
+	/* T085. The decoration settle owns its own clock, exactly as the opacity
+	 * animation does, and runs when c->animation is not: the moment motion
+	 * ends is the moment need_output_flush is cleared.
+	 *
+	 * It is advanced HERE, above the gate, rather than beside either
+	 * client_apply_focus_opacity() call, and that is deliberate. Above the gate
+	 * it runs in both of the states this function can be in - the idle one it
+	 * exists for included - and the interpolated box is fresh before
+	 * client_apply_clip() below draws with it. Beside the second call it would
+	 * be a frame stale, because client_apply_clip() has already run by then;
+	 * beside the first only, it would never fire on a busy frame. Its result is
+	 * OR-ed into the return at both call sites, which is what keeps the frame
+	 * pump alive for the length of the settle. It raises need_output_flush
+	 * itself while running, so the gate below lets the draw chain through
+	 * (research D-07). */
+	bool need_settle = client_apply_decoration_settle(c);
+
 	if (!c->need_output_flush)
-		return client_apply_focus_opacity(c) || need_next_tick;
+		return client_apply_focus_opacity(c) || need_settle || need_next_tick;
 
 	if (config.animations && c->animation.running) {
 		need_next_tick = true;
@@ -1689,5 +1729,5 @@ bool client_draw_frame(Client *c) {
 
 	bool need_fade_focus = client_apply_focus_opacity(c);
 
-	return need_next_tick || need_fade_focus;
+	return need_next_tick || need_fade_focus || need_settle;
 }

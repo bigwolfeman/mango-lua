@@ -112,6 +112,16 @@ bool mango_canvas_damage(MangoCanvas *canvas, int32_t x, int32_t y, int32_t w,
 						 int32_t h);
 
 /*
+ * Would mango_canvas_render() run the paint callback for these arguments?
+ *
+ * The same test render() applies, so the two can never drift: a caller
+ * enforcing a per-frame ceiling on script paint calls (FR-024) has to know
+ * whether a render would cost one *before* spending it. Cheap and pure.
+ */
+bool mango_canvas_wants_render(const MangoCanvas *canvas, int32_t logical_width,
+							   int32_t logical_height, float scale);
+
+/*
  * Draw, if anything asked for it, and publish the result.
  *
  * Repaints when the canvas is dirty or when `logical_width`, `logical_height`

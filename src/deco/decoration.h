@@ -20,11 +20,9 @@
  *   - The Lua surface, the paint thunk and the handle table: src/lua_canvas.h
  *     (T062-T069). `paint_ref` and `generation` below are that file's fields;
  *     nothing here reads them.
- *   - Stretch axes and the drift-threshold repaint budget: T089/T090. The
- *     fields are here because E-04 defines them and attach() must accept
- *     them; the behaviour is not implemented yet, and until it is a
- *     decoration repaints whenever its size changes, which is correct and
- *     merely unoptimised.
+ *   - The settle animation that makes a decoration trail its window, and the
+ *     window box this file places against while one runs: src/deco/settle.h,
+ *     included straight after this file.
  */
 
 #ifndef MANGO_DECO_DECORATION_H
@@ -59,6 +57,16 @@ typedef struct {
 	DecoStretch stretch;
 	int32_t min_w, min_h;
 
+	/* Per-decoration settle shaping (contracts/lua-api.md, the `settle` table
+	 * on mango.deco.attach). False leaves both values inherited from
+	 * config.deco_settle_{delay,duration}, which is why they cannot simply be
+	 * -1 sentinels: 0 is a legal duration and a legal delay. The curve is not
+	 * overridable per decoration; it selects a baked table, and baking one per
+	 * decoration is not worth what it buys. */
+	bool settle_override;
+	int32_t settle_delay;
+	int32_t settle_duration;
+
 	MangoCanvasPaintFn paint_fn; /* required; called with the Decoration * */
 	void *user;					 /* stored on d->user, opaque here */
 } DecorationSpec;
@@ -78,8 +86,26 @@ typedef struct Decoration {
 
 	DecoStretch stretch;
 	int32_t min_w, min_h;
-	float last_paint_w, last_paint_h; /* drift threshold reference (T089) */
-	uint32_t redraws_this_gesture;	  /* capped at 5, FR-023 (T089) */
+
+	bool settle_override;
+	int32_t settle_delay;
+	int32_t settle_duration;
+
+	/* The size the canvas last actually rasterised at, and the reference the
+	 * drift threshold is measured against. Only a repaint moves it; a frame
+	 * that stretched instead leaves it alone, which is what makes the drift
+	 * accumulate across a gesture rather than resetting every frame. */
+	float last_paint_w, last_paint_h;
+	uint32_t
+		redraws_this_gesture; /* FR-023, capped at DECO_GESTURE_REPAINT_MAX */
+	bool settle_finished;	  /* one forced repaint is owed, past the cap */
+	/* The pixels on screen were drawn at a different size than the decoration
+	 * is currently placed at, so the scene node is stretching them. True for
+	 * as long as the drift threshold, the gesture cap or the paint budget is
+	 * holding a repaint back; it is what tells client_settle_arm() a closing
+	 * repaint is owed even when nothing moved (FR-021). */
+	bool paint_stale;
+	uint32_t budget_warn_ms; /* last FR-024 warning, for rate limiting */
 
 	int paint_ref;		 /* luaL_ref, owned by src/lua_canvas.h */
 	uint32_t generation; /* ABA safety for the Lua-visible handle */
@@ -205,6 +231,9 @@ static Decoration *decoration_attach(Client *c, const DecorationSpec *spec) {
 	d->stretch = spec->stretch;
 	d->min_w = spec->min_w;
 	d->min_h = spec->min_h;
+	d->settle_override = spec->settle_override;
+	d->settle_delay = spec->settle_delay;
+	d->settle_duration = spec->settle_duration;
 	d->paint_ref = DECO_PAINT_REF_NONE;
 	d->generation = ++deco_generation_counter;
 	d->user = spec->user;
@@ -258,10 +287,15 @@ static bool decoration_damage(Decoration *d, int32_t x, int32_t y, int32_t w,
  * Where a decoration sits, in coordinates local to the client's scene tree.
  *
  * The client's scene node is positioned at c->animation.current's origin, so
- * the window box is {0, 0, cur.width, cur.height} here and an anchored
- * decoration lands outside it: a top decoration at a negative y, a bottom one
- * past cur.height. That is what lets a decoration follow motion without
- * anybody recomputing it.
+ * the window box is normally {0, 0, cur.width, cur.height} here and an
+ * anchored decoration lands outside it: a top decoration at a negative y, a
+ * bottom one past cur.height. That is what lets a decoration follow motion
+ * without anybody recomputing it.
+ *
+ * `cur.x` and `cur.y` are honoured rather than assumed zero, because while a
+ * settle runs they are not: client_draw_decorations() passes the settle's
+ * interpolated box shifted into this space, and the non-zero origin is exactly
+ * how far the decorations trail the window (deco/settle.h).
  *
  * `standoff` pushes the decoration away from the window; a negative standoff
  * pulls it in over the border. `extent` is the thickness along the anchored
@@ -276,23 +310,27 @@ static bool decoration_box(const Decoration *d, struct wlr_box cur,
 	if (!d || !out || w < 1 || h < 1)
 		return false;
 
+	int32_t ox = cur.x, oy = cur.y;
+
 	switch (d->anchor) {
 	case DECO_TOP:
-		*out = (struct wlr_box){0, -(d->standoff + d->extent), w, d->extent};
+		*out =
+			(struct wlr_box){ox, oy - (d->standoff + d->extent), w, d->extent};
 		break;
 	case DECO_BOTTOM:
-		*out = (struct wlr_box){0, h + d->standoff, w, d->extent};
+		*out = (struct wlr_box){ox, oy + h + d->standoff, w, d->extent};
 		break;
 	case DECO_LEFT:
-		*out = (struct wlr_box){-(d->standoff + d->extent), 0, d->extent, h};
+		*out =
+			(struct wlr_box){ox - (d->standoff + d->extent), oy, d->extent, h};
 		break;
 	case DECO_RIGHT:
-		*out = (struct wlr_box){w + d->standoff, 0, d->extent, h};
+		*out = (struct wlr_box){ox + w + d->standoff, oy, d->extent, h};
 		break;
 	case DECO_OVERLAY:
 	default:
-		*out = (struct wlr_box){-d->standoff, -d->standoff, w + 2 * d->standoff,
-								h + 2 * d->standoff};
+		*out = (struct wlr_box){ox - d->standoff, oy - d->standoff,
+								w + 2 * d->standoff, h + 2 * d->standoff};
 		break;
 	}
 
@@ -337,10 +375,93 @@ static void decoration_set_enabled(Decoration *d, bool enabled) {
 	wlr_scene_node_set_enabled(&d->scene_buffer->node, enabled);
 }
 
-static void decoration_draw(Decoration *d, struct wlr_box cur,
-							struct ivec2 offsets, float scale) {
+/* Per-frame ceiling on script paint calls, FR-024. Reset once per rendermon()
+ * pass; every decoration on every client shares it. */
+static int32_t deco_paint_budget_spent;
+
+/* FR-023, inclusive of the mandatory repaint at the end of the settle. Four
+ * repaints may happen during the motion; the fifth is the one that gives the
+ * decoration its correct pixels once the window has stopped. */
+#define DECO_GESTURE_REPAINT_MAX 5
+
+/* Size drift as a percentage of the reference. A zero or negative reference
+ * means there is nothing to compare against, which reads as "as far away as it
+ * gets" so the caller repaints. */
+static int32_t deco_drift_pct(int32_t now, int32_t was) {
+	if (was <= 0)
+		return 100;
+	int64_t delta = now > was ? (int64_t)now - was : (int64_t)was - now;
+	return (int32_t)((delta * 100) / (int64_t)was);
+}
+
+/* Something identifiable in a log line. A decoration has no name of its own,
+ * so it is named by the window it is on and where it sits (FR-024 requires the
+ * warning to name the decoration). */
+static const char *deco_anchor_name(DecoAnchor a) {
+	switch (a) {
+	case DECO_TOP:
+		return "top";
+	case DECO_RIGHT:
+		return "right";
+	case DECO_BOTTOM:
+		return "bottom";
+	case DECO_LEFT:
+		return "left";
+	case DECO_OVERLAY:
+	default:
+		return "overlay";
+	}
+}
+
+/*
+ * Does this frame want the paint callback run again?
+ *
+ * A decoration that has never painted always does. After that the size it is
+ * *placed* at and the size its pixels were *drawn* at are allowed to differ,
+ * and the scene node stretches the difference away for free. Two things end
+ * that:
+ *
+ *   - an axis the decoration did not declare stretchable has changed size, so
+ *     the stretched pixels are wrong rather than merely soft;
+ *   - the box has shrunk below min_w or min_h, which is where the caller said
+ *     stretching stops being acceptable, on any axis.
+ *
+ * Either way the repaint waits until the drift has passed
+ * config.deco_repaint_threshold percent of the last painted size. That is what
+ * turns "repaint on every frame of a drag" into "repaint three or four times
+ * across it" (T089, FR-023).
+ *
+ * The per-gesture cap is applied by the caller, not here, because the settle's
+ * closing repaint has to bypass it.
+ */
+static bool decoration_wants_repaint(const Decoration *d, struct wlr_box box) {
+	int32_t was_w = (int32_t)d->last_paint_w;
+	int32_t was_h = (int32_t)d->last_paint_h;
+
+	if (was_w < 1 || was_h < 1)
+		return true; /* never painted */
+
+	bool stretch_x = d->stretch == STRETCH_X || d->stretch == STRETCH_BOTH;
+	bool stretch_y = d->stretch == STRETCH_Y || d->stretch == STRETCH_BOTH;
+
+	bool below_min = (d->min_w > 0 && box.width < d->min_w) ||
+					 (d->min_h > 0 && box.height < d->min_h);
+
+	int32_t threshold = config.deco_repaint_threshold;
+	bool drifted_x = deco_drift_pct(box.width, was_w) >= threshold;
+	bool drifted_y = deco_drift_pct(box.height, was_h) >= threshold;
+
+	if (below_min)
+		return drifted_x || drifted_y;
+
+	return (!stretch_x && drifted_x) || (!stretch_y && drifted_y);
+}
+
+static void decoration_draw(Decoration *d, struct wlr_box place,
+							struct wlr_box cur, struct ivec2 offsets,
+							float scale) {
 	struct wlr_box box;
-	if (!decoration_box(d, cur, &box)) {
+	if (!decoration_box(d, place, &box)) {
 		decoration_set_enabled(d, false);
 		return;
 	}
@@ -354,13 +475,80 @@ static void decoration_draw(Decoration *d, struct wlr_box cur,
 	/* The canvas is always rasterised at its full logical size. The trim is
 	 * applied as a source rectangle on the scene node, so a window sliding
 	 * past a monitor edge costs a node update and not a repaint per frame. */
-	/* A repaint publishes a new buffer and, with it, a destination size of the
-	 * canvas's full logical size. Everything below is therefore re-applied
-	 * whenever a repaint actually happened, not only when the visible box
-	 * moved: a clipped decoration whose content resized while its visible box
-	 * did not would otherwise keep the size the commit just wrote. */
-	bool repainted =
-		mango_canvas_render(&d->canvas, box.width, box.height, scale);
+
+	/* Choose the raster size. Asking for the size the canvas already holds is
+	 * how a stretch is expressed: mango_canvas_render() sees no geometry
+	 * change, does nothing, and the dest size set further down scales the
+	 * pixels it already has onto the visible box. */
+	int32_t raster_w = (int32_t)d->last_paint_w;
+	int32_t raster_h = (int32_t)d->last_paint_h;
+	bool want = decoration_wants_repaint(d, box);
+
+	if (want && !d->settle_finished &&
+		d->redraws_this_gesture + 1 >= DECO_GESTURE_REPAINT_MAX) {
+		/* The gesture has spent its share. Keep stretching; the settle's
+		 * closing repaint is what makes the pixels right again, and that one
+		 * is never refused. */
+		want = false;
+	}
+
+	if (want || d->settle_finished || raster_w < 1 || raster_h < 1) {
+		raster_w = box.width;
+		raster_h = box.height;
+	}
+
+	bool repainted = false;
+	bool pending =
+		mango_canvas_wants_render(&d->canvas, raster_w, raster_h, scale);
+	if (pending) {
+		if (deco_paint_budget_spent >= config.deco_paint_budget) {
+			/* FR-024: frame rate wins. Defer, name the decoration, and ask for
+			 * another frame so "later" actually arrives. Rate limited to once
+			 * a second per decoration; at frame rate the line would be the
+			 * problem rather than a report of one. */
+			uint32_t now = get_now_in_ms();
+			if (d->budget_warn_ms == 0 || now - d->budget_warn_ms >= 1000) {
+				d->budget_warn_ms = now;
+				wlr_log(WLR_ERROR,
+						"deco-budget: deferring repaint of %s decoration on "
+						"'%s' (gen %u): %d paints already spent this frame, "
+						"budget %d",
+						deco_anchor_name(d->anchor),
+						d->client ? client_get_title(d->client) : "?",
+						d->generation, deco_paint_budget_spent,
+						config.deco_paint_budget);
+			}
+			if (d->client && d->client->mon && d->client->mon->wlr_output)
+				wlr_output_schedule_frame(d->client->mon->wlr_output);
+		} else {
+			deco_paint_budget_spent++;
+			repainted =
+				mango_canvas_render(&d->canvas, raster_w, raster_h, scale);
+			pending = false;
+		}
+	}
+
+	if (repainted) {
+		d->last_paint_w = (float)raster_w;
+		d->last_paint_h = (float)raster_h;
+		if (d->settle_finished)
+			d->redraws_this_gesture = 0; /* end of gesture: cap starts again */
+		else
+			d->redraws_this_gesture++;
+		wlr_log(WLR_DEBUG,
+				"deco-repaint: %s on '%s' gen=%u size=%dx%d n=%u final=%d",
+				deco_anchor_name(d->anchor),
+				d->client ? client_get_title(d->client) : "?", d->generation,
+				raster_w, raster_h, d->redraws_this_gesture,
+				d->settle_finished ? 1 : 0);
+	}
+	/* The forced repaint is owed until it has actually been spent. A frame
+	 * that only deferred it against the budget leaves the debt standing. */
+	if (!pending)
+		d->settle_finished = false;
+
+	d->paint_stale = (int32_t)d->last_paint_w != box.width ||
+					 (int32_t)d->last_paint_h != box.height;
 
 	if (repainted || d->placed.x != vis.x || d->placed.y != vis.y) {
 		wlr_scene_node_set_position(&d->scene_buffer->node, vis.x, vis.y);
@@ -371,11 +559,25 @@ static void decoration_draw(Decoration *d, struct wlr_box cur,
 	bool clipped = vis.x != box.x || vis.y != box.y || vis.width != box.width ||
 				   vis.height != box.height;
 	if (clipped) {
+		/* Buffer pixels per logical pixel of the *box*, which is not simply
+		 * `scale` any more: the buffer holds last_paint_w x last_paint_h
+		 * logical pixels stretched across box.width x box.height. The two
+		 * agree whenever a repaint just happened, so a full-ring decoration
+		 * gets exactly the numbers it got before stretching existed; they part
+		 * company only for a decoration that is clipped by a monitor edge
+		 * *and* currently stretched, and reading the wrong sub-rectangle of
+		 * the buffer there would slide its content sideways. */
+		double fx = (double)scale, fy = (double)scale;
+		if (d->last_paint_w >= 1.0f && box.width >= 1)
+			fx = (double)d->last_paint_w / (double)box.width * (double)scale;
+		if (d->last_paint_h >= 1.0f && box.height >= 1)
+			fy = (double)d->last_paint_h / (double)box.height * (double)scale;
+
 		struct wlr_fbox src = {
-			.x = (double)(vis.x - box.x) * (double)scale,
-			.y = (double)(vis.y - box.y) * (double)scale,
-			.width = (double)vis.width * (double)scale,
-			.height = (double)vis.height * (double)scale,
+			.x = (double)(vis.x - box.x) * fx,
+			.y = (double)(vis.y - box.y) * fy,
+			.width = (double)vis.width * fx,
+			.height = (double)vis.height * fy,
 		};
 		if (repainted || !d->placed_src_set ||
 			!wlr_fbox_equal(&d->placed_src, &src)) {
@@ -395,10 +597,14 @@ static void decoration_draw(Decoration *d, struct wlr_box cur,
 		d->placed.height = vis.height;
 	}
 
-	d->last_paint_w = (float)box.width;
-	d->last_paint_h = (float)box.height;
 	decoration_set_enabled(d, true);
 }
+
+/* Defined in deco/settle.h, which is included straight after this file: it
+ * needs Decoration, and this needs it. */
+static struct wlr_box client_settle_window_box_for(Client *c,
+												   const Decoration *d);
+static struct wlr_box client_settle_window_box(Client *c);
 
 /*
  * Draw every decoration on a client. Called from the existing draw chain,
@@ -427,11 +633,29 @@ static void client_draw_decorations(Client *c, struct ivec2 offsets) {
 	if (c->deco_below && c->deco_below->node.enabled != below_on)
 		wlr_scene_node_set_enabled(&c->deco_below->node, below_on);
 
+	/* In layout coordinates, so the next arm can compare it against c->geom
+	 * without knowing anything about the client node's position.
+	 *
+	 * Written before the suppression return, not after the loop. A fullscreen
+	 * window draws no decorations for as long as it is fullscreen, and leaving
+	 * this frozen meant the first arm after leaving fullscreen interpolated
+	 * from wherever the window had been beforehand - a settle across the whole
+	 * screen, on a gesture that never happened. */
+	c->settle.placed_against = client_settle_window_box(c);
+	c->settle.placed_against_valid = true;
+
 	if (!above_on && !below_on)
 		return;
 
 	float scale = c->mon ? c->mon->wlr_output->scale : 1.0f;
 	struct wlr_box cur = c->animation.current;
+
+	/* The window box, in coordinates local to the client's scene tree. The
+	 * client node sits at c->animation.current's origin, so this is the origin
+	 * while nothing is settling. While a settle runs it is the interpolated
+	 * box shifted into the same space, and its non-zero origin is how far the
+	 * decorations trail the window (deco/settle.h, FR-021). */
+	struct wlr_box local = {0, 0, cur.width, cur.height};
 
 	Decoration *d;
 	wl_list_for_each(d, &c->decorations, link) {
@@ -439,7 +663,14 @@ static void client_draw_decorations(Client *c, struct ivec2 offsets) {
 		 * repaint on pixels nothing can see. */
 		if (!(d->layer == DECO_ABOVE ? above_on : below_on))
 			continue;
-		decoration_draw(d, cur, offsets, scale);
+
+		struct wlr_box place = local;
+		if (c->settle.running) {
+			struct wlr_box s = client_settle_window_box_for(c, d);
+			place =
+				(struct wlr_box){s.x - cur.x, s.y - cur.y, s.width, s.height};
+		}
+		decoration_draw(d, place, local, offsets, scale);
 	}
 }
 
