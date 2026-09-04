@@ -104,7 +104,7 @@ frames the motion spanned.
 | `stretch` | `"none"`, `"x"`, `"y"`, `"both"` | `"none"` | Axes along which the node may be scaled without repainting. |
 | `min_w`, `min_h` | number | `0` | Below this, stretching is replaced by a repaint. |
 | `paint` | function | required | `paint(cr, w, h, state)`. See §4. |
-| `settle` | table | `nil` | `{duration=, delay=, curve={a,b,c,d}}`, overriding the global settle keys. |
+| `settle` | table | `nil` | `{duration=, delay=, curve={a,b,c,d}}`, overriding the global settle keys. **Rejected in this release**, see below. |
 | `on_click`, `on_enter`, `on_leave` | function | `nil` | **Accepted and rejected.** See below. |
 
 **Pointer interaction is not implemented in this release.** These three fields are
@@ -115,6 +115,15 @@ rejected explicitly, never silently ignored.
 
 **`layer = "above"` decorations are hidden while the window is fullscreen.** This is
 unconditional and not overridable in this release.
+
+**`settle` is rejected, corrected 2026-09-04 during implementation.** The settle
+animation is per-client state (data-model E-05, tasks T083-T088) and nothing in
+this release gives a decoration its own clock, so a per-decoration override
+cannot be honoured. Supplying one produces
+`nil, "settle: per-decoration settle override is not implemented in this release"`.
+Accepting the field and quietly using the global values would be worse: an author
+would set a delay, see the global delay, and believe it took effect. The global
+`deco_settle_*` keys still apply to every decoration.
 
 ### `mango.deco.detach(handle) -> boolean`
 
@@ -180,6 +189,16 @@ raise an error rather than being silently dropped: `mango.focus`, `mango.set_tag
 iterates clients with `wl_list_for_each`, not the `_safe` variant, so a
 script-triggered destroy from inside paint is a use-after-free of the iterator.
 
+**Four more, added 2026-09-04 during implementation.** `mango.spawn_pid` is
+`mango.spawn` with a return value and belongs in the same list; leaving one open
+while closing the other is a hole, not a distinction. `mango.deco.attach` and
+`mango.deco.detach` mutate the decoration list `client_draw_decorations()` is
+walking with the same non-`_safe` iterator, and `detach` frees the node it is
+standing on. `mango.deco.redraw` and `mango.deco.damage` are refused **only** for
+the decoration currently being painted: the canvas layer clears the dirty flag
+after the callback returns, so marking it from inside would look like it worked
+and never repaint. Marking a different decoration from inside paint is allowed.
+
 ---
 
 ## 5. Drawing context methods
@@ -204,9 +223,16 @@ chain.
 **Transform**: `translate(tx,ty)`, `scale(sx,sy)`, `rotate(a)`,
 `transform(matrix_or_six_numbers)`, `identity_matrix()`
 
-`transform` accepts either a matrix object or six numbers
-`(xx, yx, xy, yy, x0, y0)`, because the vendored shape library passes a matrix
-while hand-written scripts find six numbers easier.
+`transform` accepts either a **plain table with the six named components** or six
+numbers `(xx, yx, xy, yy, x0, y0)`, because the vendored shape library passes the
+former while hand-written scripts find the latter easier.
+
+**Corrected 2026-09-04 during implementation.** This originally said "a matrix
+object". There is no matrix object to pass: vendoring removed `matrix.lua`'s
+Cairo constructor, so `matrix:to_cairo_matrix()` returns a plain Lua table with
+the keys `xx, yx, xy, yy, x0, y0`, and `shape.lua:945` calls
+`cr:transform(self.matrix:to_cairo_matrix())` with that table. The binding reads
+the six keys by name and raises naming the offending key if one is missing.
 
 **`save`/`restore` are checked.** An unbalanced `restore` raises
 `"restore without matching save"`. Leftover saves are unwound after the callback
@@ -236,8 +262,11 @@ p:add_color_stop(offset, r, g, b, a)
 p:set_extend("none"|"repeat"|"reflect"|"pad")
 ```
 
-Pattern objects are garbage-collected. `cr:set_source(p)` and `cr:mask(p)` take
-their own reference, so a pattern stays valid after use.
+Pattern objects are garbage-collected. `cr:set_source(p)` takes its own reference, so a
+pattern stays valid after use; `cr:mask(p)` uses the pattern only for the
+duration of the call and needs none. Measured, not assumed: a pattern's
+reference count reads 1 before `cairo_set_source`, 2 after, and 1 again after
+`cairo_pattern_destroy`, which is what `__gc` calls.
 
 ---
 

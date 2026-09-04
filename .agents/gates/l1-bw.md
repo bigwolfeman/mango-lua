@@ -40,7 +40,7 @@ prove the change is invisible. No configuration, no rendering change yet.
 - [x] G7: formatting is clean, so the diff is reviewable
   CHECK: ./format.sh >/dev/null 2>&1; git diff --stat -- src/ | tail -1
   EXPECT: /changed/
-  EVIDENCE: 2 files changed, 885 insertions(+), 622 deletions(-)
+  EVIDENCE: 4 files changed, 109 insertions(+), 1 deletion(-)
     repo-wide and also reformats src/common/json_mini.{c,h}, which were
     unformatted at HEAD and which this leaf does not own; those two were
     reverted, which is why the CHECK's own run reported 8 files.

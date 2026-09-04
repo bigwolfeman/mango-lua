@@ -45,6 +45,12 @@ new .h to the inlined set only when it genuinely needs the statics.
     references the Lua `L` state, and lua_plugin.h forward-declares
     `ui_register_lua_api` / `ui_client_init` / `ui_client_shutdown` which
     ui_client.h defines.
+15. `lua_canvas.h` (ifdef LUA_PLUGIN) — the `mango.deco.*` surface. Same rule
+    as ui_client.h: it needs `L`, the `lua_in_paint` flag and the client
+    handle table, so it comes after lua_plugin.h, which forward-declares
+    `lua_canvas_register_api` / `lua_canvas_destroy_for_state`.
+    `deco/decoration.h`, much earlier, forward-declares `lua_canvas_forget`
+    and calls it from `decoration_destroy()`.
 
 ## Decorations (deco/decoration.h + draw/canvas.c)
 - `MangoCanvas` (`src/draw/canvas.{c,h}`) is a paint callback on a
@@ -65,6 +71,27 @@ new .h to the inlined set only when it genuinely needs the statics.
   `wlr_scene_node_destroy(&c->scene->node)`, and again in `destroynotify()`.
   The unmap call is load-bearing: without it destroynotify walks freed scene
   nodes, which ASan reports as a SEGV in `wlr_scene_node_destroy`.
+
+## Lua decoration bindings (lua_canvas.h)
+- `mango.deco.attach/detach/redraw/damage`, the drawing-context userdata, and
+  `mango.deco.pattern.*`. Registered from `lua_register_mango_api()` the same
+  way `mango.ui` is.
+- A handle is `(slot << 32) | Decoration.generation` over a 256-slot table.
+  Each slot records the owning `lua_State *`: a reload has two states open at
+  once, and the teardown, the `luaL_unref` and the paint thunk all key off the
+  owner rather than the global `L`. See
+  `.agents/notes/implemented/architecture/2026-09-04-decoration-handles-own-their-lua-state.md`.
+- `lua_in_paint` (declared in lua_plugin.h beside `lua_in_hook`) makes the 15
+  mutating `mango.*` calls plus `mango.deco.attach/detach` **raise** during a
+  paint callback. The draw loop iterates clients with `wl_list_for_each`, not
+  `_safe`, so a script-triggered destroy there frees the iterator's cursor.
+- The paint context is a fresh userdata per paint, never cached: a cached one
+  would be the same Lua object across paints, so stamping the new epoch onto
+  it would re-validate the stashed reference the epoch exists to reject.
+- An unbalanced `cr:restore()` raises before Cairo sees it. Cairo answers an
+  over-restore by latching `CAIRO_STATUS_INVALID_RESTORE`, after which the
+  context discards every operation in silence and cannot be reset.
+- Gates: `tools/probe/deco-lua.sh`, 54 assertions, script-driven end to end.
 
 ## Lua Plugin (lua_plugin.h)
 - `lua_plugin_init()` called at end of `setup()`

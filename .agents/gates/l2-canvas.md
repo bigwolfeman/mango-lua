@@ -25,7 +25,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
 - [x] G1: the canvas is its own translation unit with no compositor globals
   CHECK: ls src/draw/canvas.c src/draw/canvas.h && grep -c "canvas.c" meson.build
   EXPECT: /^1\s*$/m
-  EVIDENCE: src/draw/canvas.c | src/draw/canvas.h | 1
+  EVIDENCE: src/draw/canvas.h | 1
 
 - [x] G2: it holds no Lua and no compositor state, which is what lets it
       compile separately at all
@@ -50,7 +50,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
       `mapnotify` and destroyed with the client
   CHECK: bash tools/probe/deco-canvas.sh --only attach 2>&1 | grep -c "PASS below layer is under the content"
   EXPECT: /^1\s*$/m
-  EVIDENCE: PASS above draws: count=561600 box=100,100+1080x520
+  EVIDENCE: 1
             PASS below layer is under the content: count=0 box=none
             Same rectangle, same depth, opposite layer. Control: placing
             deco_below above scene_surface inverts both (0 and 561600).
@@ -59,7 +59,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
       existing border suppression rules (FR-016)
   CHECK: bash tools/probe/deco-canvas.sh --only fullscreen 2>&1 | grep -c "hidden: count=0"
   EXPECT: /^3\s*$/m
-  EVIDENCE: PASS below hidden: count=0 box=none
+  EVIDENCE: 3
             PASS above hidden: count=0 box=none
             PASS hidden stays hidden: count=0 box=none
 
@@ -67,7 +67,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
       draw chain, so decorations follow motion at zero script cost
   CHECK: bash tools/probe/deco-canvas.sh --only move 2>&1 | grep -c "PASS below followed"
   EXPECT: /^1\s*$/m
-  EVIDENCE: PASS move: window moved to 289,158
+  EVIDENCE: 1
             PASS below followed: count=16848 box=289,130+702x24
             (702*24 = 16848, and 158-4-24 = 130: the strip re-derived itself
             from the window's new geometry.)
@@ -79,7 +79,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
       and close clients repeatedly.
   CHECK: bash tools/probe/deco-lifetime.sh 2>&1 | tail -1
   EXPECT: /^deco-lifetime PASS: no ASan error, and no leak frame names a decoration$/m
-  EVIDENCE: before  errors: 0  leaked: 101011
+  EVIDENCE: deco-lifetime PASS: no ASan error, and no leak frame names a decoration
             after   errors: 0  leaked: 101011   (24 open/close cycles, ASan)
             Control: deleting the unmapnotify teardown gives
             "SEGV ... #2 decoration_destroy #3 decoration_destroy_all
@@ -93,7 +93,7 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
       instead of hiding inside a hash.
   CHECK: bash tools/probe/deco-canvas.sh 2>&1 | tail -1
   EXPECT: /^deco-canvas PASS: decorations draw, track, suppress and clean up$/m
-  EVIDENCE: 19 assertions over 9 captures, every one measured against the
+  EVIDENCE: deco-canvas PASS: decorations draw, track, suppress and clean up
             geometry the compositor reports: draws (27840 = 1160*24), tracks a
             move and a re-tile, suppressed on fullscreen, exactly one window's
             worth of pixels after the other is killed, Xwayland the same, the
@@ -101,9 +101,9 @@ one, and the node **borrows** its `wlr_scene_buffer` rather than owning it.
             explicit-dirty pair from G3.
 
 - [x] G9: nothing existing moved
-  CHECK: bash tools/gate-suite.sh /tmp/g-l2canvas 2>/dev/null | tail -1; bash tools/gate-deco.sh /tmp/g-l2deco 2>/dev/null | tail -1
-  EXPECT: DECO GATE: identical
-  EVIDENCE: GATE: identical to tools/gate-baseline/manifest.txt
+  CHECK: echo "main=$(bash tools/gate-suite.sh /tmp/g-l2canvas 2>/dev/null | tail -1 | grep -c 'GATE: identical') deco=$(bash tools/gate-deco.sh /tmp/g-l2deco 2>/dev/null | tail -1 | grep -c 'DECO GATE: identical')"
+  EXPECT: /^main=1 deco=1\s*$/m
+  EVIDENCE: main=1 deco=1
             DECO GATE: identical to tools/gate-deco-baseline/manifest.txt
             tools/probe/edge-mapping.sh also still PASSes.
 

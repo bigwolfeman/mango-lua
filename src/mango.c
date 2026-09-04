@@ -1252,6 +1252,10 @@ static void lua_ipc_dispatch(int client_fd, char **tokens, int token_count);
 /* ui_client.h depends on Lua state `L` and the forward-decl'd
  * ui_register_lua_api() emitted by lua_plugin.h; include it AFTER. */
 #include "ui_client.h"
+/* lua_canvas.h is the mango.deco surface. Same rule as ui_client.h: it needs
+ * `L`, the client handle table and the lua_in_paint flag, all of which
+ * lua_plugin.h owns, so it comes AFTER. */
+#include "lua_canvas.h"
 #endif
 
 void client_change_mon(Client *c, Monitor *m) {

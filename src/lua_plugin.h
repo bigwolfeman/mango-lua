@@ -47,6 +47,36 @@ pid_t spawn_with_pid(const char *cmd);
 static int lua_in_hook = 0;
 
 /* -------------------------------------------------------------------------
+ * Paint guard (T068) — distinct from lua_in_hook, and it RAISES.
+ *
+ * A decoration's paint callback runs from client_draw_frame(), which mango.c
+ * reaches through `wl_list_for_each(c, &clients, link)` — not the _safe
+ * variant. A script that closes or re-tags a window from inside paint frees
+ * the node that loop is standing on. Dropping the call silently would be the
+ * other half of the same bug: the script would carry on believing it had
+ * moved the window.
+ *
+ * Pure queries stay allowed. The list of refusals is contracts/lua-api.md §4.
+ * mango.deco.attach and .detach are guarded in lua_canvas.h for the same
+ * reason applied to a different list.
+ * ---------------------------------------------------------------------- */
+static int lua_in_paint = 0;
+
+#define LUA_REJECT_IN_PAINT(LL, name)                                        \
+    do {                                                                     \
+        if (lua_in_paint)                                                    \
+            return luaL_error((LL), "mango." name ": not allowed inside a "  \
+                                    "paint callback");                       \
+    } while (0)
+
+/* Defined in src/lua_canvas.h, included after this file because it needs L.
+ * Registration attaches the mango.deco subtable; destroy_all runs with the
+ * OLD state still open, immediately before lua_close(), because every live
+ * decoration holds a registry ref in it. */
+static void lua_canvas_register_api(lua_State *LL);
+static void lua_canvas_destroy_for_state(lua_State *state);
+
+/* -------------------------------------------------------------------------
  * Handle table — maps uint64_t handle -> Client*
  * Fixed size: 512 slots. Uses handle as direct index with generation
  * counter for O(1) lookup and ABA safety.
@@ -502,6 +532,7 @@ static int lua_api_get_focused(lua_State *LL) {
 /* mango.spawn(cmd) — strdup required because spawn() uses strtok() on arg->v,
  * which mutates the string in place. Lua strings are immutable/interned. */
 static int lua_api_spawn(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "spawn");
     const char *cmd = luaL_checkstring(LL, 1);
     char *cmd_copy = strdup(cmd);
     if (!cmd_copy) return 0;
@@ -573,6 +604,7 @@ static int lua_api_stat(lua_State *LL) {
  * ordinary spawn() discards the pid and Steam/Proton games set their appid
  * after map, so appid-based rules can't catch them. */
 static int lua_api_spawn_pid(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "spawn_pid");
     const char *cmd = luaL_checkstring(LL, 1);
     char *cmd_copy = strdup(cmd);
     if (!cmd_copy) {
@@ -647,6 +679,7 @@ static int lua_api_proc_ancestors(lua_State *LL) {
 
 /* mango.set_tags(handle, tags_bitmask) */
 static int lua_api_set_tags(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "set_tags");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
     uint32_t tags   = (uint32_t)luaL_checkinteger(LL, 2);
 
@@ -668,6 +701,7 @@ static int lua_api_set_tags(lua_State *LL) {
 
 /* mango.focus(handle) */
 static int lua_api_focus(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "focus");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
 
     Client *c = lua_handle_resolve(handle);
@@ -684,6 +718,7 @@ static int lua_api_focus(lua_State *LL) {
  * Calls the same dispatcher used by dwl-ipc / mmsg.
  */
 static int lua_api_dispatch(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "dispatch");
     const char *cmd  = luaL_checkstring(LL, 1);
     const char *a1   = luaL_optstring(LL, 2, "");
     const char *a2   = luaL_optstring(LL, 3, "");
@@ -710,6 +745,7 @@ static int lua_api_dispatch(lua_State *LL) {
 
 /* mango.set_layout(mon_name, layout_name) */
 static int lua_api_set_layout(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "set_layout");
     const char *mon_name    = luaL_checkstring(LL, 1);
     const char *layout_name = luaL_checkstring(LL, 2);
 
@@ -1281,6 +1317,7 @@ static int lua_api_get_clients_by_appid(lua_State *LL) {
 /* mango.set_master(handle) — promote a window to master (front of tiling list).
  * Equivalent to the `zoom` dispatch but targeted at a specific window. */
 static int lua_api_set_master(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "set_master");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
     Client *c = lua_handle_resolve(handle);
     if (!c) {
@@ -1300,6 +1337,7 @@ static int lua_api_set_master(lua_State *LL) {
 /* mango.swap_clients(handle_a, handle_b) — swap two windows' positions in
  * the tiling stack. Works for any two tiled windows on the same monitor. */
 static int lua_api_swap_clients(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "swap_clients");
     uint64_t ha = (uint64_t)luaL_checkinteger(LL, 1);
     uint64_t hb = (uint64_t)luaL_checkinteger(LL, 2);
     Client *a = lua_handle_resolve(ha);
@@ -1329,6 +1367,7 @@ static int lua_api_swap_clients(lua_State *LL) {
  * exact stack ordering for session restore.
  * If after_handle is 0 or nil, inserts at front (same as set_master). */
 static int lua_api_insert_after(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "insert_after");
     uint64_t h       = (uint64_t)luaL_checkinteger(LL, 1);
     uint64_t h_after = 0;
     if (lua_gettop(LL) >= 2 && !lua_isnil(LL, 2))
@@ -1980,6 +2019,11 @@ static int lua_load_init_script(void) {
                 luaL_unref(L_new, LUA_REGISTRYINDEX, lua_timers[i].lua_ref);
             }
         }
+        /* A partial init.lua may already have attached decorations before
+         * it raised. Their paint_refs live in L_new, which is closed on the
+         * next line, so they go with it. The old state's decorations are
+         * untouched: they are owned by L, not L_new. */
+        lua_canvas_destroy_for_state(L_new);
         lua_close(L_new);
         memcpy(lua_hook_refs, saved_hook_refs, sizeof(lua_hook_refs));
         memcpy(lua_hook_used, saved_hook_used, sizeof(lua_hook_used));
@@ -1992,6 +2036,14 @@ static int lua_load_init_script(void) {
     /* Success — tear down the OLD registrations against the old state,
      * close it, and adopt the new one. */
     if (L) {
+        /* Decorations owned by the OLD state, and only those. Each holds a
+         * luaL_ref into the state about to be closed, and its paint callback
+         * would reach a freed lua_State on the very next frame.
+         * contracts/lua-api.md §3: a reload destroys every decoration and
+         * the new script re-creates what it wants. Keying on the state is
+         * what lets the new init.lua attach at load time - it has already
+         * run, into L_new, by the time this line is reached. */
+        lua_canvas_destroy_for_state(L);
         for (int h = 0; h < HOOK_COUNT; h++)
             for (int i = 0; i < saved_hook_used[h]; i++)
                 luaL_unref(L, LUA_REGISTRYINDEX,
@@ -2063,6 +2115,7 @@ void lua_fire_config_reload_hook(void) {
  * Find client by handle, set isfloating, call arrange().
  * ---------------------------------------------------------------------- */
 static int lua_api_set_floating(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "set_floating");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
     int      val    = lua_toboolean(LL, 2);
 
@@ -2080,6 +2133,7 @@ static int lua_api_set_floating(lua_State *LL) {
  * mango.set_fullscreen(handle, bool)
  * ---------------------------------------------------------------------- */
 static int lua_api_set_fullscreen(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "set_fullscreen");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
     int      val    = lua_toboolean(LL, 2);
 
@@ -2099,6 +2153,7 @@ static int lua_api_set_fullscreen(lua_State *LL) {
  * Tiled windows are ignored (tiling controls geometry).
  * ---------------------------------------------------------------------- */
 static int lua_api_resize(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "resize");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
     int      x      = (int)luaL_checkinteger(LL, 2);
     int      y      = (int)luaL_checkinteger(LL, 3);
@@ -2130,6 +2185,7 @@ static int lua_api_resize(lua_State *LL) {
  * Send close request to the client.
  * ---------------------------------------------------------------------- */
 static int lua_api_close(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "close");
     uint64_t handle = (uint64_t)luaL_checkinteger(LL, 1);
 
     Client *c = lua_handle_resolve(handle);
@@ -2147,6 +2203,7 @@ static int lua_api_close(lua_State *LL) {
  * Move client to named monitor, keeping current tags.
  * ---------------------------------------------------------------------- */
 static int lua_api_move_to_monitor(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "move_to_monitor");
     uint64_t    handle   = (uint64_t)luaL_checkinteger(LL, 1);
     const char *mon_name = luaL_checkstring(LL, 2);
 
@@ -2213,6 +2270,7 @@ static int lua_api_set_pertag(lua_State *LL) {
  * View the given tag on the given monitor (1-based tag_num).
  * ---------------------------------------------------------------------- */
 static int lua_api_view_tag(lua_State *LL) {
+    LUA_REJECT_IN_PAINT(LL, "view_tag");
     const char *mon_name = luaL_checkstring(LL, 1);
     int         tag_num  = (int)luaL_checkinteger(LL, 2);
 
@@ -2386,7 +2444,8 @@ static void ui_client_shutdown(void);
 /* Register the mango.* table into a Lua state (used by init and reload). */
 static void lua_register_mango_api(lua_State *LL) {
     luaL_newlib(LL, lua_mango_api);
-    ui_register_lua_api(LL); /* mutates top-of-stack table in place */
+    ui_register_lua_api(LL);     /* mutates top-of-stack table in place */
+    lua_canvas_register_api(LL); /* same idiom: attaches mango.deco */
     lua_setglobal(LL, "mango");
 }
 
@@ -2418,6 +2477,9 @@ static void lua_plugin_shutdown(void) {
 
     if (!L) return;
 
+    /* Same reason as the reload path: a decoration outliving the state it
+     * refs into is a use-after-free waiting for the next frame. */
+    lua_canvas_destroy_for_state(L);
     lua_clear_all_registrations();
     lua_close(L);
     L = NULL;

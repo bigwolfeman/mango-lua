@@ -119,9 +119,24 @@ static bool deco_point_accepts_input(struct wlr_scene_buffer *buffer,
 
 /* ---------- lifecycle ---------- */
 
+#ifdef LUA_PLUGIN
+/* Defined in src/lua_canvas.h, which mango.c includes much later because it
+ * needs `L`. Every decoration dies through decoration_destroy(), including
+ * the ones that die with their client, and the Lua layer has two things to
+ * undo when that happens: release paint_ref, and clear the handle slot that
+ * still points at this struct. Neither is reachable from here, and a
+ * decoration that skipped both would leave a registry entry leaked and a
+ * live handle resolving to freed memory. */
+static void lua_canvas_forget(Decoration *d);
+#endif
+
 static void decoration_destroy(Decoration *d) {
 	if (!d)
 		return;
+
+#ifdef LUA_PLUGIN
+	lua_canvas_forget(d);
+#endif
 
 	wl_list_remove(&d->link);
 

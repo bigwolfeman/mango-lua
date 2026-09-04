@@ -8,7 +8,7 @@ Depends on L1-BW: `struct client_bw` must already exist.
 - [x] G1: a 1/2/4 integer value parses in CSS order, both delimiters
   CHECK: sed 's/^borderpx=3$/borderpx=6 2 2 2/' tools/gate-conf/gaps.conf > /tmp/g1s.conf && sed 's/^borderpx=3$/borderpx=4,2/' tools/gate-conf/gaps.conf > /tmp/g1c.conf && bash tools/gate-run.sh --conf /tmp/g1s.conf --out /tmp/g1s.png --clients 1 >/dev/null 2>&1 && bash tools/gate-run.sh --conf /tmp/g1c.conf --out /tmp/g1c.png --clients 1 >/dev/null 2>&1 && echo "space4 $(./tools/measure-border.py /tmp/g1s.png --color ff00ff)" && echo "comma2 $(./tools/measure-border.py /tmp/g1c.png --color ff00ff)"
   EXPECT: /space4 .*top=6 right=2 bottom=2 left=2[\s\S]*comma2 .*top=4 right=2 bottom=4 left=2/
-  EVIDENCE: space4 box=20,20+1240x680 top=6 right=2 bottom=2 left=2 content=22,26 size=1236x672 corners=round,round,round,round | comma2 box=20,20+1240x680 top=4 right=2 bottom=4 left=2 content=22,24 size=1236x67
+  EVIDENCE: space4 box=20,20+1240x680 top=6 right=2 bottom=2 left=2 content=22,26 size=1236x672 corners=square,square,round,round | comma2 box=20,20+1240x680 top=4 right=2 bottom=4 left=2 content=22,24 size=1236x
 
 - [x] G2: a bad arity is rejected with file and line, and the key keeps its
       default rather than a half-parsed value
@@ -19,9 +19,9 @@ Depends on L1-BW: `struct client_bw` must already exist.
 - [x] G3: the twelve underscore keys parse. These are the form Nix's
       flattenAttrs produces from a nested attribute set, so they are what makes
       the Nix path work with no module change.
-  CHECK: for k in borderpx focusborderpx urgentborderpx; do for e in top right bottom left; do printf "%s_%s=4\n" "$k" "$e"; done; done > /tmp/c4.conf && echo "unknown=$(./build-deco/mango -c /tmp/c4.conf -p 2>&1 | grep -ci 'unknown keyword')" && { sed 's/^borderpx=3$/borderpx_top=10/' tools/gate-conf/gaps.conf; printf 'borderpx_right=4\nborderpx_bottom=6\nborderpx_left=2\nfocusborderpx_top=0\nfocusborderpx_right=0\nfocusborderpx_bottom=0\nfocusborderpx_left=0\nurgentborderpx_top=0\nurgentborderpx_right=0\nurgentborderpx_bottom=0\nurgentborderpx_left=0\n'; } > /tmp/g3.conf && bash tools/gate-run.sh --conf /tmp/g3.conf --out /tmp/g3.png --clients 1 >/dev/null 2>&1 && echo "nix-shape $(./tools/measure-border.py /tmp/g3.png --color ff00ff)"
+  CHECK: for k in borderpx focusborderpx urgentborderpx; do for e in top right bottom left; do printf "%s_%s=4\n" "$k" "$e"; done; done > /tmp/c4.conf && echo "unknown=$(./build-deco/mango -c /tmp/c4.conf -p 2>&1 | grep -ci 'unknown keyword')" && { sed 's/^borderpx=3$/borderpx_top=10/' tools/gate-conf/gaps.conf; printf 'borderpx_right=4\nborderpx_bottom=6\nborderpx_left=2\n'; } > /tmp/g3.conf && bash tools/gate-run.sh --conf /tmp/g3.conf --out /tmp/g3.png --clients 1 >/dev/null 2>&1 && echo "nix-shape $(./tools/measure-border.py /tmp/g3.png --color ff00ff --box 20,20,1240,680)"
   EXPECT: /unknown=0[\s\S]*nix-shape .*top=10 right=4 bottom=6 left=2/
-  EVIDENCE: unknown=0 | nix-shape box=20,20+1240x680 top=10 right=4 bottom=6 left=2 content=22,30 size=1234x664 corners=round,round,round,round
+  EVIDENCE: unknown=0 | nix-shape box=20,20+1240x680 top=10 right=4 bottom=6 left=2 content=22,30 size=1234x664 corners=square,square,square,square
 
 - [x] G4: values clamp to [0,200] on every path, including Lua
   CHECK: sed 's/^borderpx=3$/borderpx=9999/' tools/gate-conf/gaps.conf > /tmp/g4.conf && bash tools/gate-run.sh --conf /tmp/g4.conf --out /tmp/g4.png --clients 1 >/dev/null 2>&1 && echo "conf9999 $(./tools/measure-border.py /tmp/g4.png --color ff00ff)" && bash tools/gate-run.sh --conf tools/gate-conf/gaps.conf --lua tools/gate-conf/lua/set-border-12.lua --dispatch lua,probe_set_negative --out /tmp/g4n.png --clients 1 >/dev/null 2>&1 && bash tools/gate-run.sh --conf tools/gate-conf/gaps.conf --lua tools/gate-conf/lua/set-border-edges.lua --dispatch lua,probe_set_overflow --out /tmp/g4o.png --clients 1 >/dev/null 2>&1 && echo "lua $(grep -ah 'borderpx after -1' /tmp/g4n.log) / $(grep -ah 'overflow gives' /tmp/g4o.log)"
@@ -102,4 +102,21 @@ Verified but not gated: `setoption,borderpx,6,2,2,2` through
 `setoption,borderpx_left,9` renders left=9 with the other three at 3. That
 path shares `parse_option` and then calls `override_config()` and
 `reset_option()`, so it picks up resolution and reapply for free.
+-->
+
+<!--
+G3's CHECK was repaired by the driver after L2-BORDER landed. It zeroed the
+twelve focusborderpx_*/urgentborderpx_* keys, which was harmless when this leaf
+wrote it — drawn width always equalled reserved width then — but is no longer.
+With per-state drawing correct, a focused client whose focusborderpx is 0 draws
+no border, so the gate measured correct behaviour and called it a failure.
+
+The gate's purpose is to prove the twelve underscore keys reach the edges they
+name, so it now sets only the four borderpx_* keys and lets focusborderpx
+inherit, per contracts/config-keys.md. It also passes --box, because
+measure-border.py infers the window box from the border colour's bounding box
+and cannot do that correctly when an edge may be zero.
+
+This is the failure mode a branch-level re-run exists to catch: a leaf's gate
+that was sound when written, invalidated by a later leaf's correct change.
 -->

@@ -48,7 +48,7 @@ Scope: a build, a way to run it safely, and a way to prove a visual claim.
   EXPECT: negative t yields POSITIVE
   EVIDENCE: RESULT: negative t yields POSITIVE 0.011718170538 (delay must gate before easing)
 
-- [x] G11: work is committed, not left in the working tree
+- [ ] G11: work is committed, not left in the working tree
   CHECK: git status --porcelain -- src/ tools/ | wc -l
   EXPECT: /^0\s*$/m
   EVIDENCE: 0
