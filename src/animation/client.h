@@ -1712,8 +1712,15 @@ bool client_draw_frame(Client *c) {
 	 * (research D-07). */
 	bool need_settle = client_apply_decoration_settle(c);
 
+	/* T092. Also above the gate, and for the same reason: the frame that
+	 * matters to on_client_resize is the one where motion has just stopped,
+	 * which is the frame need_output_flush is cleared on. It queues rather
+	 * than fires; see client/resize_notify.h. */
+	bool need_resize_notify = client_resize_notify_tick(c);
+
 	if (!c->need_output_flush)
-		return client_apply_focus_opacity(c) || need_settle || need_next_tick;
+		return client_apply_focus_opacity(c) || need_settle ||
+			   need_resize_notify || need_next_tick;
 
 	if (config.animations && c->animation.running) {
 		need_next_tick = true;
@@ -1729,5 +1736,6 @@ bool client_draw_frame(Client *c) {
 
 	bool need_fade_focus = client_apply_focus_opacity(c);
 
-	return need_next_tick || need_fade_focus || need_settle;
+	return need_next_tick || need_fade_focus || need_settle ||
+		   need_resize_notify;
 }

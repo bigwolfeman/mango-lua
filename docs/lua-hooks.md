@@ -124,3 +124,33 @@ end)
 
 A handler that returns `nil` contributes nothing and does not clear fields an
 earlier handler set.
+
+## `on_client_resize`
+
+```lua
+mango.on("on_client_resize", function(c)
+    mango.log(c.title .. " settled at " .. c.geom.w .. "x" .. c.geom.h)
+end)
+```
+
+Fires once a window's geometry has stopped changing, never while it is still
+changing. Two limits hold it back, both in C:
+
+- **One event per gesture.** Every frame of the motion marks the event owed;
+  only a frame on which the window is not animating, not being dragged and has
+  no decoration settle running delivers it. A 60-step drag is one event.
+- **A floor of 100 ms per window.** Structure alone does not cover a held
+  keybind, where every repeat is its own completed gesture. An event inside the
+  floor is held, not dropped: it goes out on the first frame past it, carrying
+  the geometry the window ended up with.
+
+A rate limiter written in Lua could not do either job. The cost the limit exists
+to bound is crossing into Lua, and that has already been paid by the time a
+Lua-side limiter runs.
+
+The handler gets the same client table every other event uses, so `c.geom` is
+the box that settled. Unlike a decoration paint callback, it may call the whole
+`mango.*` surface: the event is queued during the frame and delivered after the
+render loop has finished walking the client list.
+
+See [Lua decorations](/docs/lua-decorations) for the rest of `mango.deco`.

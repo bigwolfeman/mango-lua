@@ -81,9 +81,34 @@ handlers:
 mango.on("on_client_resize", function(client) ... end)
 ```
 
-Fires when a client's geometry has settled, **not** during motion. Rate-limited in
-C. A handler cannot be called more than once per settle regardless of how many
-frames the motion spanned.
+Fires once a client's geometry has stopped changing, **not** during motion. The
+handler is given the same client table every other event uses, so `client.geom`
+carries the box that settled.
+
+Held back on two independent grounds, both in C (`src/client/resize_notify.h`):
+
+1. **One event per gesture.** Every frame of the motion marks the event owed;
+   only a frame on which nothing is moving delivers it. "Nothing is moving" means
+   no animation running, not the drag target, and no decoration settle in flight.
+   Measured: 0 events 0.5 s into a 1500 ms move, 1 event once it finished.
+2. **A floor of 100 ms between two events on one client.** Structure alone does
+   not bound the case where each repeat of a held keybind is its own completed
+   gesture. An event inside the floor is held, not dropped: it goes out on the
+   first frame past it, carrying the geometry it ended up with. Measured: 40
+   moves paced 25 ms apart deliver 11 events, and 40 without the floor.
+
+A throttle written in Lua could not do either job. The cost the limit exists to
+bound is crossing into Lua, and that has already been paid by the time a Lua-side
+limiter runs.
+
+The event is queued during the frame and delivered after it. `client_draw_frame()`
+runs inside `wl_list_for_each(c, &clients, link)` — not the `_safe` variant — so a
+handler that destroys a window from inside that walk frees the cursor (T068). The
+queue holds client handles rather than pointers, so a handler that destroys some
+*other* queued client leaves an entry that no longer resolves and is skipped.
+Handlers therefore get the full `mango.*` surface, unlike a paint callback.
+
+Gate: `tools/probe/hook-resize.sh`.
 
 ---
 
@@ -104,7 +129,7 @@ frames the motion spanned.
 | `stretch` | `"none"`, `"x"`, `"y"`, `"both"` | `"none"` | Axes along which the node may be scaled without repainting. |
 | `min_w`, `min_h` | number | `0` | Below this, stretching is replaced by a repaint. |
 | `paint` | function | required | `paint(cr, w, h, state)`. See §4. |
-| `settle` | table | `nil` | `{duration=, delay=, curve={a,b,c,d}}`, overriding the global settle keys. **Rejected in this release**, see below. |
+| `settle` | table | `nil` | `{delay=, duration=}`, overriding the global settle keys for this decoration alone. `curve` is refused, see below. |
 | `on_click`, `on_enter`, `on_leave` | function | `nil` | **Accepted and rejected.** See below. |
 
 **Pointer interaction is not implemented in this release.** These three fields are
@@ -116,14 +141,48 @@ rejected explicitly, never silently ignored.
 **`layer = "above"` decorations are hidden while the window is fullscreen.** This is
 unconditional and not overridable in this release.
 
-**`settle` is rejected, corrected 2026-09-04 during implementation.** The settle
-animation is per-client state (data-model E-05, tasks T083-T088) and nothing in
-this release gives a decoration its own clock, so a per-decoration override
-cannot be honoured. Supplying one produces
-`nil, "settle: per-decoration settle override is not implemented in this release"`.
-Accepting the field and quietly using the global values would be worse: an author
-would set a delay, see the global delay, and believe it took effect. The global
-`deco_settle_*` keys still apply to every decoration.
+**`settle` shapes one decoration's share of the client's clock.**
+
+```lua
+mango.deco.attach(client, {
+  anchor = "bottom", extent = 24, paint = paint,
+  settle = { delay = 500, duration = 200 },
+})
+```
+
+The clock itself belongs to the client: `client_settle_arm()` records one
+`time_started`, one `initial` box and one `target` box for the window. What a
+decoration owns is the shaping applied to that clock, so two decorations on one
+window start together and arrive apart. A decoration with no `settle` table takes
+`deco_settle_delay` and `deco_settle_duration`.
+
+Ranges match the config keys of the same name: `delay` is `0..500` ms and
+`duration` is `0..2000` ms. Either may be given alone; the other keeps its global
+value. Out of range is an error naming the key, not a silent clamp — a script that
+asks for 2000 ms of delay and quietly gets 500 has no way to find that out.
+
+Three things are refused, each by name:
+
+| Supplied | Result |
+|---|---|
+| `settle.curve` | `nil, "settle.curve: a per-decoration curve is not supported. The curve names a baked table; set deco_settle_curve instead"` |
+| any other key | `nil, "settle: unknown key; expected delay or duration"` |
+| a non-table `settle` | `nil, "settle: expected a table of {delay=, duration=}"` |
+
+`curve` cannot be per-decoration because a curve is not four numbers at run time:
+`parse_config.h` bakes each `animation_curve_*` into a 256-point table once, and
+`find_animation_curve_at()` binary-searches that table. Baking one table per
+decoration is not worth what it buys, and four numbers stored but never baked
+would be the exact failure this field is documented to avoid.
+
+**History, and why the wrong version of this paragraph shipped for a day.** Two
+leaves ran in parallel. The bindings leaf refused `settle` outright, correctly,
+because at the time no task gave a decoration its own shaping. The motion leaf
+then built `Decoration.settle_{override,delay,duration}` and taught
+`client_settle_window_box_for()` and `client_settle_still_running()` to read them.
+Each was right on its own and the capability ended up unreachable from Lua. The
+binding is `lua_deco_read_settle()` in `src/lua_canvas.h`; the measurement that
+says the two halves compose is `tools/probe/settle-override.sh`.
 
 ### `mango.deco.detach(handle) -> boolean`
 
@@ -273,13 +332,24 @@ reference count reads 1 before `cairo_set_source`, 2 after, and 1 again after
 ## 7. Shapes
 
 ```lua
-local shape = require("mango.deco.shape")
+local shape = require("deco.shape")
 shape.rounded_rect(cr, w, h, radius)
 shape.octogon(cr, w, h, corner_radius)
 shape.hexagon(cr, w, h)
 -- ... 23 shape functions total
 shape.transform(shape.hexagon):translate(10, 0):rotate(math.pi/4)(cr, w, h)
 ```
+
+**Module name, corrected 2026-09-04 while writing the install rules.** This
+section first spelled the import `require("mango.deco.shape")`. The shipped
+modules are `deco`, `deco.shape` and `deco.color`, installed at
+`<prefix>/share/mango/lua/deco/`, and that is the name the code uses:
+`assets/deco/shape.lua` is literally `return require("deco").shape`. A second
+spelling would mean either a rename across a tested surface at the last moment
+or two aliases for one module. `deco` also matches the two module trees mango
+already ships, `util.*` and `plugins.*`, neither of which carries a `mango.`
+prefix. A user's own `~/.config/mango/lua/deco.lua` still wins: the user
+directory comes first on `package.path`.
 
 Ported from AwesomeWM `lib/gears/shape.lua` under GPL-2.0-or-later. Every function
 takes the context first, then width and height, then shape-specific parameters, and

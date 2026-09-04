@@ -1017,8 +1017,7 @@ static Client *lua_deco_client_arg(lua_State *LL, int idx) {
 }
 
 /* Reject a spec field that is documented but not implemented, by name. The
- * three pointer fields are FR-029; `settle` is recorded in the ledger and in
- * contracts/lua-api.md §3. Silence would be worse than either. */
+ * three pointer fields are FR-029. Silence would be worse than either. */
 static const char *lua_deco_unsupported_field(lua_State *LL, int idx) {
     static const struct {
         const char *field;
@@ -1027,8 +1026,6 @@ static const char *lua_deco_unsupported_field(lua_State *LL, int idx) {
         {"on_click", "on_click: pointer interaction not yet supported"},
         {"on_enter", "on_enter: pointer interaction not yet supported"},
         {"on_leave", "on_leave: pointer interaction not yet supported"},
-        {"settle", "settle: per-decoration settle override is not implemented "
-                   "in this release"},
         {NULL, NULL}};
 
     for (int i = 0; rejected[i].field; i++) {
@@ -1056,6 +1053,98 @@ static int lua_deco_optint(lua_State *LL, int idx, const char *key,
     int v = (int)lua_tonumber(LL, -1);
     lua_pop(LL, 1);
     return v;
+}
+
+/* The per-decoration `settle` table, contracts/lua-api.md §3.
+ *
+ * The clock belongs to the client and only the shaping belongs to the
+ * decoration, so this needs no second timer: client_settle_window_box_for()
+ * reads the client's time_started and applies these two numbers to it. Two
+ * decorations on one window therefore start together and arrive apart.
+ *
+ * `curve` is refused by name. It selects one of the 256-point tables baked at
+ * config parse time (parse_config.h, DECOSETTLE), and baking one per
+ * decoration is not worth what it buys; a decoration that wants a different
+ * shape gets it from delay and duration.
+ *
+ * Out-of-range values are refused rather than clamped. src/deco/settle.h
+ * clamps as well, defensively, but a script asking for a 2000ms delay and
+ * silently getting 500 has no way to learn that from Lua.
+ *
+ * An unrecognised key is refused too. That is the failure this whole binding
+ * exists to repair: a field that looks accepted and does nothing.
+ */
+static const char *lua_deco_read_settle(lua_State *LL, int idx,
+                                        DecorationSpec *spec) {
+    lua_getfield(LL, idx, "settle");
+    if (lua_isnil(LL, -1)) {
+        lua_pop(LL, 1);
+        return NULL;
+    }
+    if (!lua_istable(LL, -1)) {
+        lua_pop(LL, 1);
+        return "settle: expected a table of {delay=, duration=}";
+    }
+    const int t = lua_gettop(LL);
+    const char *err = NULL;
+
+    lua_pushnil(LL);
+    while (!err && lua_next(LL, t)) {
+        /* lua_type, not lua_isstring: lua_tostring on a *number* key would
+         * convert it in place and break the lua_next walk. */
+        const char *k =
+            lua_type(LL, -2) == LUA_TSTRING ? lua_tostring(LL, -2) : NULL;
+        if (!k)
+            err = "settle: keys must be strings; expected delay or duration";
+        else if (strcmp(k, "curve") == 0)
+            err = "settle.curve: a per-decoration curve is not supported. The "
+                  "curve names a baked table; set deco_settle_curve instead";
+        else if (strcmp(k, "delay") != 0 && strcmp(k, "duration") != 0)
+            err = "settle: unknown key; expected delay or duration";
+        lua_pop(LL, 1);
+        if (err)
+            lua_pop(LL, 1); /* the key lua_next left behind */
+    }
+    if (err) {
+        lua_pop(LL, 1);
+        return err;
+    }
+
+    int32_t delay = config.deco_settle_delay;
+    int32_t duration = config.deco_settle_duration;
+
+    lua_getfield(LL, t, "delay");
+    if (!lua_isnil(LL, -1)) {
+        if (!lua_isnumber(LL, -1)) {
+            lua_pop(LL, 2);
+            return "settle.delay: expected a number";
+        }
+        delay = (int32_t)lua_tonumber(LL, -1);
+    }
+    lua_pop(LL, 1);
+
+    lua_getfield(LL, t, "duration");
+    if (!lua_isnil(LL, -1)) {
+        if (!lua_isnumber(LL, -1)) {
+            lua_pop(LL, 2);
+            return "settle.duration: expected a number";
+        }
+        duration = (int32_t)lua_tonumber(LL, -1);
+    }
+    lua_pop(LL, 1);
+    lua_pop(LL, 1); /* the settle table */
+
+    if (delay < 0 || delay > 500)
+        return "settle.delay: must be between 0 and 500 ms, the same range "
+               "deco_settle_delay takes";
+    if (duration < 0 || duration > 2000)
+        return "settle.duration: must be between 0 and 2000 ms, the same "
+               "range deco_settle_duration takes";
+
+    spec->settle_override = true;
+    spec->settle_delay = delay;
+    spec->settle_duration = duration;
+    return NULL;
 }
 
 static int lua_api_deco_attach(lua_State *LL) {
@@ -1135,6 +1224,10 @@ static int lua_api_deco_attach(lua_State *LL) {
         }
     }
     lua_pop(LL, 1);
+
+    const char *settle_err = lua_deco_read_settle(LL, 2, &spec);
+    if (settle_err)
+        return lua_deco_fail(LL, settle_err);
 
     spec.extent = lua_deco_optint(LL, 2, "extent", 0);
     spec.standoff = lua_deco_optint(LL, 2, "standoff", 0);

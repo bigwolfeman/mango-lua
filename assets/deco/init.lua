@@ -7,7 +7,7 @@
 -- by editing a vendored file. Every edit to a vendored file is a conflict
 -- the next time it is re-vendored, so there are none.
 --
---     local deco = require("mango.deco")
+--     local deco = require("deco")
 --     deco.shape.rounded_rect(cr, w, h, 6)
 --     cr:fill()
 --

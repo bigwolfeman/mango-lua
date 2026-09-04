@@ -181,12 +181,26 @@ if run reject deco-reject.lua --clients 1 --dispatch "lua,report"; then
         "PROBE on_enter=on_enter: pointer interaction not yet supported"
     expect_log "on_leave" \
         "PROBE on_leave=on_leave: pointer interaction not yet supported"
-    expect_log "settle" "PROBE settle=settle: per-decoration settle override"
+    # G1 of the polish leaf: `settle` is wired now, so this asserts the
+    # opposite of what it used to. The curve inside it stays refused, by
+    # name, because it selects a baked table.
+    expect_log "a settle table is accepted" "PROBE settle=accepted"
+    expect_log "delay alone is accepted" "PROBE settle_only_delay=accepted"
+    expect_log "settle.curve" "PROBE settle_curve=settle.curve: a per-decoration"
+    expect_log "a mistyped settle key" "PROBE settle_typo=settle: unknown key"
+    expect_log "settle that is not a table" \
+        "PROBE settle_not_table=settle: expected a table"
+    expect_log "settle.delay of the wrong type" \
+        "PROBE settle_bad_delay=settle.delay: expected a number"
+    expect_log "settle.delay out of range" \
+        "PROBE settle_delay_range=settle.delay: must be between 0 and 500"
+    expect_log "settle.duration out of range" \
+        "PROBE settle_duration_range=settle.duration: must be between 0 and 2000"
     expect_log "bad anchor" "PROBE anchor_bad=anchor: expected one of"
     expect_log "missing paint" "PROBE no_paint=paint: a paint function"
     expect_log "zero extent" "PROBE zero_extent=extent: an anchored"
-    # The control. Without it the eight refusals above prove only that
-    # attach refuses everything.
+    # The control. Without it the refusals above prove only that attach
+    # refuses everything.
     expect_log "a plain spec is accepted" "PROBE plain=accepted"
 fi
 

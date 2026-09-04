@@ -3,10 +3,10 @@
 --
 -- contracts/lua-api.md section 7 writes the import as
 --
---     local shape = require("mango.deco.shape")
+--     local shape = require("deco.shape")
 --
 -- so this file exists to make that form work. It is the same table as
--- require("mango.deco").shape, not a second copy. Everything is documented
+-- require("deco").shape, not a second copy. Everything is documented
 -- in assets/deco/init.lua.
 --
 -- Hazard for whoever writes the install rules: never put assets/deco itself

@@ -241,7 +241,7 @@ matches its name.
 - [ ] T077 [US3] Reimplement the useful part of `gears/color.lua` as `assets/deco/color.lua` — hex parsing and the `"x0,y0:x1,y1:stops"` gradient grammar, roughly 60-80 lines. Do not vendor: every `create_*_pattern` is a wrapper around a C constructor and named colours route through Pango
 - [ ] T078 [US3] Implement the pattern userdata and `mango.deco.pattern.solid/linear/radial` per `contracts/lua-api.md` §6, with `__gc` calling `cairo_pattern_destroy`. Bind `cairo_extend_t` as a string mapped in C
 - [ ] T079 [US3] Support both call forms in `cr:transform` — a matrix object and six numbers — since the vendored shape library passes a matrix while hand-written scripts find numbers easier
-- [ ] T080 [US3] Install the vendored and wrapper Lua under `share/mango/lua/` in `meson.build`, following the existing `assets/util/` install rules
+- [x] T080 [US3] Install the vendored and wrapper Lua under `share/mango/lua/` in `meson.build`, following the existing `assets/util/` install rules
 - [ ] T081 [US3] Gate 7: a script drawing all 23 shapes side by side; a single screenshot in which every shape matches its name. Note in the artifact that `shape.radial_progress` paints directly with ten `stroke` calls rather than only appending to the path — inherited from upstream, documented rather than silently inconsistent
 
 **Checkpoint**: US3 complete. The canvas is usable without writing bezier maths.
@@ -273,10 +273,10 @@ eases into place afterwards, with a configured delay visibly taking effect.
 
 ## Phase 7: Polish & Cross-Cutting
 
-- [ ] T092 [P] Add the throttled `on_client_resize` hook to `src/lua_plugin.h`, firing on settle rather than during motion (FR-027). Unthrottled it would fire at 144 Hz and the first plugin doing real work in it would tank the compositor
-- [ ] T093 [P] Add `mango.deco.*` documentation under `docs/`, which currently has no Lua API reference at all — `grep -rn "set_config" docs/` returns nothing
-- [ ] T094 [P] Update the feature's `Active feature work` section in `CLAUDE.md` to reflect shipped state
-- [ ] T095 Run `./format.sh` and confirm the diff contains only formatting in files this feature did not otherwise touch
+- [x] T092 [P] Add the throttled `on_client_resize` hook to `src/lua_plugin.h`, firing on settle rather than during motion (FR-027). Unthrottled it would fire at 144 Hz and the first plugin doing real work in it would tank the compositor
+- [x] T093 [P] Add `mango.deco.*` documentation under `docs/`, which currently has no Lua API reference at all — `grep -rn "set_config" docs/` returns nothing
+- [x] T094 [P] Update the feature's `Active feature work` section in `CLAUDE.md` to reflect shipped state
+- [x] T095 Run `./format.sh` and confirm the diff contains only formatting in files this feature did not otherwise touch
 - [ ] T096 Full-tree regression pass in the guest against Gate 0 artifacts, with every gate's screenshot collected under `~/shots/` and referenced from the completion report
 - [ ] T097 Write the completion report naming what was verified, by which gate, and **what was not**: fractional output scale cannot be exercised (all three displays are scale 1.0), and the eight deferred defects below remain open
 

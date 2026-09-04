@@ -23,6 +23,15 @@ rebase conflicts at a named call site rather than inside the main file. Add a
 new .h to the inlined set only when it genuinely needs the statics.
 
 ## Include order in mango.c
+
+**`./format.sh` will re-sort a contiguous `#include` run alphabetically.** The
+order below is load-bearing and only *happens* to be alphabetical in places. A
+new header whose path sorts ahead of its dependency must go in a block of its
+own, separated by a blank line — that is what stops clang-format moving it.
+`client/resize_notify.h` is the worked example: added beside
+`config/parse_config.h` it was sorted in front of it and the build stopped with
+`'config' undeclared`.
+
 1. System headers (wlr, wayland, xkb, etc.)
 2. `common/util.h`
 3. Optional: `lua.h / lauxlib.h / lualib.h` (ifdef LUA_PLUGIN)
@@ -30,11 +39,15 @@ new .h to the inlined set only when it genuinely needs the statics.
 5. Static global variables (`clients`, `fstack`, `mons`, `selmon`, etc.)
 6. `client/client.h` — client helper inline functions
 7. `config/preset.h`, `config/parse_config.h`, then `deco/border.h`, then
-   `deco/decoration.h`
+   `deco/decoration.h`, then `deco/settle.h`, then `client/resize_notify.h`
    — border.h resolves per-state widths and corner radii and reads
    `config`, so it must follow parse_config.h. decoration.h follows border.h
    and must precede `animation/client.h`, which calls
    `client_draw_decorations()` from all four sites of the draw chain.
+   settle.h follows decoration.h because it walks `Client.decorations`.
+   resize_notify.h follows settle.h because it reads `c->settle.running`,
+   and both must precede `animation/client.h`, which calls their per-frame
+   ticks from `client_draw_frame()` **above** the `need_output_flush` gate.
 8. `Pertag` struct definition (between client.h and parse_config.h)
 9. `animation/*.h`, `dispatch/bind_define.h`
 10. **`#ifdef LUA_PLUGIN` forward-decl of `static lua_State *L;`** — must be BEFORE ext-protocol/all.h so dwl-ipc.h can reference it
@@ -93,6 +106,30 @@ new .h to the inlined set only when it genuinely needs the statics.
   context discards every operation in silence and cannot be reset.
 - Gates: `tools/probe/deco-lua.sh`, 54 assertions, script-driven end to end.
 
+## Decoration settle and on_client_resize
+- `deco/settle.h` owns the post-motion transition. Driven from
+  `client_draw_frame()` **above** `if (!c->need_output_flush) return ...`,
+  because that flag is cleared the instant motion ends, which is the instant a
+  settle starts (research D-07). It raises the flag itself while running.
+- The delay gates **before** the easing call, never as a negative `t`:
+  `find_animation_curve_at()` returns 0.0117 rather than 0 for every `t <= 0`,
+  so a folded delay would start every transition 1.2% of the way in.
+- The clock belongs to the `Client`; the shaping may belong to the
+  `Decoration` (`settle_override/_delay/_duration`, set from Lua's
+  `attach{ settle = {...} }`). Two decorations on one window therefore start
+  together and arrive apart. `curve` is not overridable: it names a baked
+  256-point table.
+- `set_arrange_hidden()` is a fourth motion-end path (D-09) and is deliberately
+  **not** armed. See
+  `.agents/notes/implemented/architecture/2026-09-04-settle-not-armed-from-set-arrange-hidden.md`.
+- `client/resize_notify.h` is the `on_client_resize` tracker. It **queues** a
+  client handle and `rendermon()` calls `lua_flush_client_resize()` after the
+  client walk; firing in place would be the T068 hazard, and raising
+  `lua_in_paint` around it would refuse the mutators the event exists to let a
+  script call.
+- Gates: `tools/probe/settle-motion.sh`, `settle-override.sh`,
+  `settle-arrange-hidden.sh`, `hook-resize.sh`.
+
 ## Lua Plugin (lua_plugin.h)
 - `lua_plugin_init()` called at end of `setup()`
 - `lua_plugin_shutdown()` called at start of `cleanup()`
@@ -123,6 +160,10 @@ returns nil and the client falls through to `setmon(c, selmon, 0)` →
 Lua-side detection of a pre-map fire: `client.stack_index < 0` (the client
 isn't in the `clients` list until mapnotify inserts it).
   - config reload → `lua_fire_config_reload_hook()` (Tier 1)
+  - `rendermon()`, AFTER the `wl_list_for_each(c, &clients, link)` client walk
+    → `lua_flush_client_resize()` → `lua_fire_hook(HOOK_CLIENT_RESIZE, c)`.
+    The only hook fired from the render path, and the only one delivered from
+    a queue rather than at the point it was decided.
 - Handle table: fixed 512-slot array mapping uint64 → Client*. Invalidated in destroynotify.
 - Timer system: LUA_TIMER_MAX (16) slots, wl_event_loop-based. IDs are 1-based.
 - IPC->Lua bridge: `mmsg dispatch lua,<global_fn_name>[,arg2,...]` calls a Lua

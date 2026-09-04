@@ -8,7 +8,7 @@
 -- through Pango. The compositor links neither. So this module parses and
 -- returns plain numbers, and mango.deco.pattern.* builds the Cairo object.
 --
---     local color = require("mango.deco.color")
+--     local color = require("deco.color")
 --     local r, g, b, a = color.parse_color("#0066cc")     -- 0, 0.4, 0.8, 1
 --     local spec = color.parse("linear:0,0:0,32:0,#000:1,#fff")
 --

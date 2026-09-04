@@ -383,6 +383,15 @@ typedef struct {
 	bool was_grabbed;
 } SettleAnimation;
 
+/* on_client_resize bookkeeping (T092, FR-027). See client/resize_notify.h. */
+typedef struct {
+	struct wlr_box last; /* geometry as of the last frame */
+	bool valid;			 /* `last` has been filled in at least once */
+	bool owed;			 /* geometry changed and the event is not yet sent */
+	uint32_t fired_ms;	 /* when the last event went out, for the floor */
+	bool fired_once;	 /* fired_ms names a real time, not the epoch */
+} ResizeNotify;
+
 typedef struct {
 	float width_scale;
 	float height_scale;
@@ -530,7 +539,8 @@ struct Client {
 	bool need_output_flush;
 	struct mango_animation animation;
 	struct mango_opacity_animation opacity_animation;
-	SettleAnimation settle; /* decoration trail, deco/settle.h */
+	SettleAnimation settle;		/* decoration trail, deco/settle.h */
+	ResizeNotify resize_notify; /* on_client_resize, client/resize_notify.h */
 	int32_t isterm, noswallow;
 	int32_t allow_csd;
 	int32_t force_fakemaximize;
@@ -1224,6 +1234,19 @@ struct Pertag {
 #include "deco/border.h"
 #include "deco/decoration.h"
 #include "deco/settle.h"
+
+/* Deliberately in a block of its own, separated by this comment.
+ *
+ * clang-format sorts each contiguous run of #includes alphabetically, and
+ * "client/..." sorts ahead of "config/...". Added to the run above, this line
+ * was moved in front of config/parse_config.h by ./format.sh and the build
+ * stopped with `'config' undeclared`. The run above only survives because it
+ * happens to be in alphabetical order already; the order is load-bearing, not
+ * alphabetical, and a blank line is what pins it.
+ *
+ * resize_notify.h needs `config`, `grabc`, and c->settle from deco/settle.h,
+ * and must precede animation/client.h, which calls its tick. */
+#include "client/resize_notify.h"
 
 static struct wl_signal mango_print_status;
 
@@ -5748,6 +5771,13 @@ void rendermon(struct wl_listener *listener, void *data) {
 			client_is_rendered_on_mon(c, m))
 			resizing_on_this_mon = true;
 	}
+
+#ifdef LUA_PLUGIN
+	/* T092. The walk above is wl_list_for_each, not the _safe variant, so
+	 * on_client_resize is queued during it and delivered here, once nothing is
+	 * standing on the list. See client/resize_notify.h. */
+	lua_flush_client_resize();
+#endif
 
 	if (!config.animations && !grabc && !need_more_frames &&
 		resizing_on_this_mon) {

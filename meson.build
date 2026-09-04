@@ -217,3 +217,39 @@ endif
 if fs.exists('assets/autostart.sh.example')
   install_data('assets/autostart.sh.example', install_dir : join_paths(prefix, 'share/mango/examples'))
 endif
+
+# The decoration Lua modules (T080), laid out to mirror assets/ so the module
+# names are the same installed as they are in the source tree:
+#
+#   <prefix>/share/mango/lua/deco/{init,shape,color}.lua
+#   <prefix>/share/mango/lua/vendor/awesome/{shape,matrix}.lua
+#
+# lua_plugin.h already puts MANGODATADIR/lua/?.lua and .../?/init.lua on
+# package.path, so require("deco") and require("deco.shape") resolve with no
+# new search-path entry. assets/deco/init.lua then derives the vendor path
+# from its own file location.
+#
+# NOTHING may put the deco directory itself on package.path. The vendored
+# module is required under the bare name `shape`, so a search path pointing
+# straight at it resolves that name to deco/shape.lua, which requires deco,
+# which requires shape. Found by L3-SHAPE before it could be shipped.
+deco_lua_dir = join_paths(lua_install_dir, 'deco')
+foreach f : ['init.lua', 'shape.lua', 'color.lua']
+  if fs.exists(join_paths('assets/deco', f))
+    install_data(join_paths('assets/deco', f), install_dir : deco_lua_dir)
+  endif
+endforeach
+
+# Vendored from AwesomeWM, GPL-2.0-or-later. The licence travels with the
+# files rather than sitting only at the top of the source tree, because these
+# two are what a packaged install actually ships.
+vendor_lua_dir = join_paths(lua_install_dir, 'vendor', 'awesome')
+foreach f : ['shape.lua', 'matrix.lua']
+  if fs.exists(join_paths('assets/vendor/awesome', f))
+    install_data(join_paths('assets/vendor/awesome', f),
+                 install_dir : vendor_lua_dir)
+  endif
+endforeach
+if fs.exists('LICENSE.awesome')
+  install_data('LICENSE.awesome', install_dir : vendor_lua_dir)
+endif

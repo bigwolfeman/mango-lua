@@ -18,6 +18,7 @@
 		"nix-options",
 		"ipc",
 		"lua-hooks",
+		"lua-decorations",
 		"faq"
 	]
 }

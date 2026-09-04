@@ -156,6 +156,7 @@ enum {
     HOOK_CONFIG_RELOAD = 6,
     HOOK_BEFORE_RELOAD = 7, /* fires in OLD state before reload begins */
     HOOK_TAG_VIEW      = 8, /* fn(monitor, new_tags, old_tags) */
+    HOOK_CLIENT_RESIZE = 9, /* fn(client), throttled; client/resize_notify.h */
     HOOK_COUNT
 };
 
@@ -791,6 +792,7 @@ static int lua_hook_id_of(const char *event) {
     else if (strcmp(event, "on_config_reload")  == 0) return HOOK_CONFIG_RELOAD;
     else if (strcmp(event, "on_before_reload")  == 0) return HOOK_BEFORE_RELOAD;
     else if (strcmp(event, "on_tag_view")       == 0) return HOOK_TAG_VIEW;
+    else if (strcmp(event, "on_client_resize")  == 0) return HOOK_CLIENT_RESIZE;
     return -1;
 }
 
@@ -1522,6 +1524,7 @@ static const char *const lua_hook_names[HOOK_COUNT] = {
     [HOOK_CONFIG_RELOAD]  = "on_config_reload",
     [HOOK_BEFORE_RELOAD]  = "on_before_reload",
     [HOOK_TAG_VIEW]       = "on_tag_view",
+    [HOOK_CLIENT_RESIZE]  = "on_client_resize",
 };
 
 /* Fire a hook that takes a single Client* argument (or nil).
@@ -1544,6 +1547,82 @@ static void lua_fire_hook(int hook_id, Client *c) {
     }
     lua_in_hook = 0;
     lua_hook_end(&r);
+}
+
+/* -------------------------------------------------------------------------
+ * on_client_resize queue (T092)
+ *
+ * client_resize_notify_tick() decides WHEN the event is owed; this decides
+ * WHERE it is delivered. It cannot be delivered where it is decided, because
+ * that is inside mango.c's `wl_list_for_each(c, &clients, link)` over
+ * client_draw_frame() - the unsafe walk lua_in_paint exists for (T068).
+ *
+ * So the tick queues a handle and rendermon() calls the flush once the walk is
+ * over. Handles, not pointers: a handler that destroys another queued client
+ * leaves a handle that lua_handle_resolve() reports as dead, and the entry is
+ * skipped. The queue is drained before the first handler runs, so a handler
+ * that moves a window cannot append to the batch it is being called from and
+ * spin here; that resize is a later frame's event.
+ *
+ * Overflow defers rather than drops: the tick keeps the event owed and tries
+ * again on a later frame. It says so once. Dropping would be the FR-027
+ * failure in reverse - the throttle is meant to delay work, not lose events.
+ * ---------------------------------------------------------------------- */
+#define LUA_RESIZE_QUEUE_MAX 64
+static uint64_t lua_resize_queue[LUA_RESIZE_QUEUE_MAX];
+static int      lua_resize_queue_len;
+static bool     lua_resize_queue_warned;
+
+/* Whether the event has any handler at all. client_resize_notify_tick() asks
+ * before it does any bookkeeping, so an unwatched event costs one array read
+ * per client per frame and nothing else. */
+static bool lua_wants_client_resize(void) {
+    return L != NULL && lua_hook_used[HOOK_CLIENT_RESIZE] > 0;
+}
+
+/* True when the event is now this frame's batch, false when the caller should
+ * keep owing it. See client_resize_notify_tick(). */
+static bool lua_queue_client_resize(Client *c) {
+    if (!c || !lua_wants_client_resize()) return false;
+
+    /* Handles are assigned lazily, by lua_push_client(), so a window that no
+     * script has looked at yet has none. Allocate one the same way rather
+     * than dropping the event: this was measured as a silent no-delivery,
+     * with the tick queueing nothing at all. */
+    uint64_t h = lua_handle_of(c);
+    if (h == 0) h = lua_handle_alloc(c);
+    if (h == 0) return false; /* table full; lua_handle_alloc already said so */
+
+    for (int i = 0; i < lua_resize_queue_len; i++)
+        if (lua_resize_queue[i] == h) return true; /* already in this batch */
+
+    if (lua_resize_queue_len >= LUA_RESIZE_QUEUE_MAX) {
+        if (!lua_resize_queue_warned) {
+            fprintf(stderr,
+                    "[lua] on_client_resize: more than %d clients settled in "
+                    "one frame; the rest are deferred to a later frame\n",
+                    LUA_RESIZE_QUEUE_MAX);
+            lua_resize_queue_warned = true;
+        }
+        return false;
+    }
+    lua_resize_queue[lua_resize_queue_len++] = h;
+    return true;
+}
+
+static void lua_flush_client_resize(void) {
+    if (lua_resize_queue_len == 0) return;
+
+    uint64_t batch[LUA_RESIZE_QUEUE_MAX];
+    int n = lua_resize_queue_len;
+    memcpy(batch, lua_resize_queue, (size_t)n * sizeof(batch[0]));
+    lua_resize_queue_len = 0;
+
+    for (int i = 0; i < n; i++) {
+        Client *c = lua_handle_resolve(batch[i]);
+        if (!c) continue; /* destroyed by an earlier handler in this batch */
+        lua_fire_hook(HOOK_CLIENT_RESIZE, c);
+    }
 }
 
 /* Fire the focus change hook: passes (new_client, old_client). */
