@@ -57,6 +57,29 @@ Nix's build-time check, gets installed, and only misbehaves once the
 compositor actually loads it at runtime — silently, in the one place this
 project has automated validation.
 
+## Demonstrated, not only traced
+
+Run against the unmodified tree at c1638b8, `build-deco/mango`:
+
+```
+$ printf 'borderpx=notanumber\ntotally_bogus_key=1\n' > bad.conf
+$ mango -c bad.conf -p ; echo "exit=$?"
+exit=1                          # correctly rejected
+
+$ printf 'borderpx=notanumber\ntotally_bogus_key=1\nbind=SUPER,Return,spawn,foot\nbind=SUPER,Return,spawn,foot\n' > both.conf
+$ mango -c both.conf -p ; echo "exit=$?"
+exit=0                          # accepted
+```
+
+The second config is the first one with a **second** defect added, and that is
+what makes it pass. Adding a keybind conflict to a malformed config converts a
+build failure into a build success.
+
+`nix/hm-modules.nix:235` is exactly `${cfg.package}/bin/mango -c "$out" -p ||
+exit 1`, and it is the only build-time validation in the module. So a Nix
+configuration carrying both a typo and a duplicate binding builds green and
+installs the broken config.
+
 ## Proposal
 
 Separate the two failure modes instead of OR-ing them into one boolean.
