@@ -238,13 +238,34 @@ static LuaCanvasSlot lua_canvas_table[LUA_CANVAS_SLOTS];          /* 256 */
 static LuaHookSlot   lua_hook_refs[HOOK_COUNT][LUA_HOOK_HANDLERS_MAX];  /* 9 x 16 */
 ```
 
-**Encoding**: `(slot << 32) | generation`, as the client handle already does.
-Round-trips through `luaL_checkinteger`, exact on LuaJIT's doubles well inside
-2^53.
-
 **Never hand out a bare index.** Hook slots compact on removal to preserve
-registration order, so an index alone would let a stale `mango.off()` unregister an
-unrelated handler.
+registration order, so an index alone would let a stale `mango.off()` unregister
+an unrelated handler.
+
+**Encoding, amended 2026-09-04 during implementation.** This section originally
+specified `(slot << 32) | generation`, matching the client handle. That is
+incompatible with the compaction sentence directly above it: once slots compact,
+the slot index inside a live handle names a different handler, which is the
+exact failure the paragraph exists to prevent. Both statements were in the
+document and only one can hold.
+
+Resolved in favour of compaction, because `contracts/lua-api.md` §1 makes
+registration order part of the public contract ("handlers fire in registration
+order") while the encoding is an internal detail. A canvas handle keeps
+`(slot << 32) | generation`; canvases are addressed by slot and do not reorder.
+
+A hook handle is `(generation << 8) | hook_id`, where `generation` is a per-event
+counter that increments on every registration and is **never reused**. That is
+strictly stronger than a per-slot generation: a counter that never repeats cannot
+collide at all, so a stale `mango.off()` fails on a value that has no live
+handler rather than on a value that happens to disagree.
+
+The first implementation used a free list with per-slot generations and no
+compaction, and its own probe caught the consequence: a handler registered after
+a removal fired *early*, in the freed hole, violating registration order.
+
+Both forms round-trip through `luaL_checkinteger` and are exact on LuaJIT's
+doubles, well inside 2^53.
 
 **Capacity rationale** (D-10): 16 handlers per hook matches `LUA_TIMER_MAX`, the
 closest analogue — a per-plugin resource with an explicit cancel API. 512 is wrong

@@ -111,11 +111,17 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   that path; a negative value casts through `uint32_t` to 4294967295.
 - 2026-09-04 Hook layer verified against the tree, correcting two errors in
   `tasks.md` before Wave 2 briefs are written:
-  - There are **6** fire functions in `src/lua_plugin.h`, not the seven T057
-    names: `lua_fire_hook` (generic, serves several hook ids),
-    `lua_fire_config_reload_hook`, `lua_fire_destroy_hook`,
-    `lua_fire_focus_hook`, `lua_fire_rule_hook`, `lua_fire_tag_view_hook`.
-    `HOOK_COUNT` is 9, so hook ids and fire functions do not map one to one.
+  - ~~There are **6** fire functions, not the seven T057 names.~~
+    **This correction was wrong and tasks.md was right.** There are **7**:
+    `lua_fire_hook`, `lua_fire_hook_status`, `lua_fire_focus_hook`,
+    `lua_fire_destroy_hook`, `lua_fire_tag_view_hook`, `lua_fire_rule_hook`,
+    `lua_fire_config_reload_hook` — and 8 dispatch sites, since the last holds
+    two inline fires. My grep pattern matched `lua_fire_hook` inside
+    `lua_fire_hook_status` and `sort -u` collapsed the two into one. Caught by
+    L2-HOOK reading the file instead of trusting the brief, which is what a
+    leaf is supposed to do with a driver's claim.
+    `HOOK_COUNT` is 9, so hook ids and fire functions still do not map one to
+    one.
   - T060 says "three unregister-idiom sites in `session.lua:671-672`". There
     are **two**, at exactly those lines, and neither matches the
     `function() end` shape the migration note describes — both take an
@@ -324,3 +330,33 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   `round`, which would have read as a positive finding. Full-ring measurements
   are byte-identical with and without `--box`, and the Gate 0 manifest is
   unaffected.
+- 2026-09-04 **L2-HOOK verified and accepted. US2's hook half is done.** Both
+  live bugs proven repaired, not argued: all four shipped handlers now run
+  (`rules.lua on_rule`, `session.lua on_rule`, `spawn_target.lua
+  on_client_map`, `session.lua on_client_map`), where before only one of each
+  pair survived. Two handlers on one event both fire, and a handler that raises
+  does not stop the next one. Main suite and deco suite both identical.
+
+  **The leaf found a contradiction inside `data-model.md` E-06** that had been
+  sitting in the spec since it was written: the handle encoding
+  `(slot << 32) | generation` and "hook slots compact on removal to preserve
+  registration order" cannot both hold, because after one compaction a live
+  handle's slot index names a different handler. Resolved in favour of
+  compaction, since `contracts/lua-api.md` §1 makes registration order public
+  and the encoding is internal. A hook handle is now
+  `(generation << 8) | hook_id` with a per-event counter that is never reused,
+  which is stronger than a per-slot generation because it cannot collide at
+  all. `data-model.md` amended in place rather than left to mislead.
+
+  Its first implementation used a free list without compaction, and its own
+  probe caught the result: a handler registered after a removal fired *early*,
+  in the freed hole.
+
+  Two defects found and left: `on_rule`'s `tags` override does not survive the
+  map path (pre-existing, reproduces with a single handler), and
+  `lua_fire_rule_hook` allocates Lua values outside any `lua_pcall` frame, so a
+  Lua memory error there reaches `lua_atpanic`. Both predate this change.
+
+  Not verified: multi-monitor `setmon` relocation, four of the nine events
+  driven with only one handler at runtime, nothing under ASan, and no event
+  driven with all 16 slots full at frame rate.
