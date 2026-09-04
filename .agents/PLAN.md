@@ -568,3 +568,52 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   boundary swallowed `DecorationSpec` as well. `DecorationSpec` really does
   have the 12 fields claimed beside it. The "23 shapes" figure is right but
   imprecise, and now reads 22 painters plus the `transform` helper.
+
+- 2026-09-04 **A review asked whether this was finished end to end. It was not,
+  in three specific ways, and two are now closed.**
+
+  `tasks.md`'s progress header was stale: it still said 62 of 103 tasks and
+  that the canvas, the bindings, US3 and US4 "remain". All four shipped. The
+  header is the first thing a reader meets, so it was the most wrong document
+  in the tree. Its blocking SC-003 question, long since answered by taking
+  option (a), was still written as open. Both fixed.
+
+  There was **no traceability from requirement to gate**. Only 10 of 29
+  functional requirements were cited by ID anywhere outside `spec.md`. The
+  gates did cover the other 19, but nothing recorded the link, so "all gates
+  pass" and "the specification is met" were two claims with no bridge between
+  them. `specs/001-scriptable-decorations/traceability.md` is that bridge:
+  every FR and SC, the gate that verifies it, and whether it was observed or
+  only read. Each mapping was checked against the gate's actual CHECK line
+  rather than inferred from its title, which caught that FR-018's evidence
+  lives inside `deco-lua.sh --only shape` and not in any gate whose name
+  mentions transforms.
+
+  Writing it surfaced one real hole. **The 14-line attach example in
+  `docs/lua-decorations.md` had never been executed.** It is the example a
+  reader copies first, and SC-004 is stated in terms of it. It works: the
+  decoration lands at `60,32 1160x24` against a window at `60,60+1160x600`,
+  which is the window's own x and width, `y - standoff - extent`, and the
+  declared extent. `tools/probe/doc-example.sh` now proves that on every run,
+  extracting the example from the document rather than keeping a copy that
+  could drift, and deriving the expected box from the example's own numbers.
+  Gate `l5-polish` G11. Falsified before being trusted: `--mutate nostandoff`
+  fails by exactly the 4 px it removed, `--mutate noshape` by exactly the
+  rounded corners.
+
+  Two spot checks along the way, both of which could have been defects and
+  were not. `borderpx=-5` exits 0, which looked like FR-006 failing until
+  `parse_config.h:600` turned out to document it: range is not grammar, so
+  `override_config()` clamps to [0,200] rather than reporting a range error as
+  a syntax error. Confirmed by execution, not by reading the comment:
+  `borderpx=-5` and `borderpx=0` produce byte-identical captures. And I
+  briefly recorded SC-005 as uncovered because grepping for `shape.<name>(`
+  found only five call sites; the render probe iterates `pairs(shape)` and
+  reports `22 of 22 shapes marked the surface`.
+
+  **What is still not finished, and cannot be closed here:** SC-006 frame
+  timing, which nothing measures and headless cannot measure; FR-019 redraw on
+  scale change, implemented at `src/draw/canvas.c:151` and never run because
+  headless renders at 1.0 only; and SC-011, whether a person can configure a
+  border from the docs alone, which was never trialled. All three need the
+  guest or a human.

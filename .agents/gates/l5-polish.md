@@ -307,3 +307,23 @@ G10 - everything together, under load
   reads FAIL, and a command that dies reads FAIL. A suite that measures nothing
   must not read as green.
 -->
+
+- [x] G11: **SC-004.** The attach example printed in `docs/lua-decorations.md`
+  runs, and lands where the document says it does. Added after the feature was
+  called done, when a review asked whether it was finished end to end and found
+  the example was never executed by anything. A documented example that nothing
+  runs is a claim, not a fact, and it rots silently across releases.
+  The probe extracts the example from the document rather than keeping a copy,
+  and derives the expected box from the example's own `extent` and `standoff`,
+  so editing the doc moves the expectation with it.
+  CHECK: bash tools/probe/doc-example.sh 2>&1 | tail -1
+  EXPECT: /^doc-example PASS\s*$/m
+  EVIDENCE: doc-example PASS
+  NOTE: falsified before being trusted. `--mutate nostandoff` fails with
+    `got 36, want 32`, off by exactly the 4 px standoff it removed;
+    `--mutate noshape` fails with `27840 px of a 27840 px rectangle`, the
+    unrounded full rectangle. Both mutations fail for the reason the mutation
+    describes, which is the check that the mutation landed on the right line.
+    The probe needs an installed prefix: `require("deco")` resolves through
+    MANGODATADIR, which meson bakes at configure time, so a build-tree binary
+    cannot see the module. It installs to /tmp only.

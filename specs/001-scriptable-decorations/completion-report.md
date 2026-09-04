@@ -68,14 +68,19 @@ comparing screenshots. Every scenario also records exact per-window geometry
 from `mmsg get all-clients`, so a reflow that a colour change could disguise
 still moves a number.
 
-**Ten suites, 114 gates, 13 ledgers, all met.** `tools/gate-all.sh` runs
+**Eleven suites, 115 gates, 13 ledgers, all met.** `tools/gate-all.sh` runs
 everything together under 16 busy threads. `tools/verify-gates.sh` re-executes
 every ledger from a reset state, because `gate-check.mjs` does not re-run a
 check whose box is already ticked. The final run reports `VERIFY-GATES: every
 ledger fully met`, with per-ledger counts summing to 114 and no `ABANDON`.
-An earlier count of 115 was one too many: the blanket reset that produced it
-matched a checkbox quoted inside a sentence in `l4-motion.md` and counted the
-prose as a gate. The reset is now anchored to lines that start a gate.
+An earlier count of 115 was one too many and became 114: the blanket reset that
+produced it matched a checkbox quoted inside a sentence in `l4-motion.md` and
+counted the prose as a gate. The reset is now anchored to lines that start a
+gate. The count is 115 again for a different and real reason: `l5-polish` G11
+was added afterwards, when a review asked whether the feature was finished end
+to end and found that the attach example printed in `docs/lua-decorations.md`
+was never executed by anything. `tools/probe/doc-example.sh` now extracts that
+example from the document and runs it. See `traceability.md`.
 
 The private `HOME` is load-bearing, not tidiness. Early in the work a test
 instance started with the real `HOME` ran the operator's `exec-once` lines, one

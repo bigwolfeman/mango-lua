@@ -20,8 +20,11 @@ either can ship alone. US3 extends US2. US4 refines US2.
 
 ## Progress and how "verified" was actually achieved
 
-62 of 103 tasks are checked. US1 is complete and shipped; US2's hook layer is
-done; the canvas, its Lua bindings, US3's wrapper and US4's motion remain.
+101 of 103 tasks are checked. All four user stories are shipped: US1's per-edge
+and per-state borders, US2's canvas and its Lua bindings, US3's shape and
+colour wrapper, US4's settle and paint budget. The two unchecked tasks are
+T004 and T005, both superseded by the headless harness and annotated in place.
+Verification stands at 13 of 13 gate ledgers and 114 of 114 gates.
 
 **Every task here that says "in the guest" was executed on the host instead**,
 under `tools/headless-harness.sh`. The compositor links `wlr_screencopy` and
@@ -49,19 +52,23 @@ See `.agents/notes/proposed/bug-fix/`.
 
 ---
 
-## ⚠ Blocking question before Phase 3
+## Resolved: the SC-003 question that blocked Phase 3
 
-`SC-003` requires that every existing configuration produce pixel-identical output.
-`research.md` lists eight pre-existing defects, one of which (the `client_draw_blur`
-dead store) currently mis-sizes blur on most windows. **Fixing it would violate
-SC-003 as written.** Two ways forward:
+`SC-003` requires that every existing configuration produce pixel-identical
+output. `research.md` lists eight pre-existing defects, one of which (the
+`client_draw_blur` dead store) mis-sizes blur on most windows. Fixing it would
+have violated SC-003 as written. Two ways forward were open:
 
-- **(a)** Bug fixes stay out of scope. SC-003 stands. The blur defect is filed
-  separately. *(assumed below)*
+- **(a)** Bug fixes stay out of scope. SC-003 stands. The defects are filed
+  separately.
 - **(b)** SC-003 narrows to border rendering, and the fixes ride along.
 
-Tasks below assume **(a)**. If (b) is chosen, T098–T103 move from the deferred list
-into Phase 7 and `spec.md` SC-003 is amended.
+**(a) was taken and the feature shipped on it.** Seven defects are filed as
+Agent Notes under `.agents/notes/proposed/bug-fix/` and none is fixed, which is
+what keeps the pixel diff meaningful: any of those fixes would perturb the
+baseline that makes "no visible change for existing configs" a real gate.
+T098-T103 stayed on the deferred list and `spec.md` SC-003 is unamended.
+One of the seven, `group_bar_height=0`, is a SIGSEGV on the first window map.
 
 ---
 
