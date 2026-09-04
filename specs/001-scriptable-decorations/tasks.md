@@ -181,19 +181,19 @@ on one tag; it appears correctly, follows the window, and vanishes with it.
 
 ### 4b. The canvas
 
-- [ ] T047 [US2] Create `src/draw/canvas.{c,h}` implementing `MangoCanvas` per data-model E-03. **No Lua, no compositor globals** — a separately compiled `.c` cannot see `mango.c`'s statics including `lua_State *L`. Entry point takes `void (*paint_fn)(cairo_t*, int, int, void*)`. Add to `meson.build`
-- [ ] T048 [US2] Do **not** copy the `cached_*` shadow-copy dirty check. A canvas's inputs are arbitrary script closure state which C cannot hash; canvases are dirtied explicitly (research D-13)
+- [x] T047 [US2] Create `src/draw/canvas.{c,h}` implementing `MangoCanvas` per data-model E-03. **No Lua, no compositor globals** — a separately compiled `.c` cannot see `mango.c`'s statics including `lua_State *L`. Entry point takes `void (*paint_fn)(cairo_t*, int, int, void*)`. Add to `meson.build`
+- [x] T048 [US2] Do **not** copy the `cached_*` shadow-copy dirty check. A canvas's inputs are arbitrary script closure state which C cannot hash; canvases are dirtied explicitly (research D-13)
 
 ### 4c. Scene placement
 
-- [ ] T049 [US2] Add `deco_below` and `deco_above` scene trees to `Client` in `src/mango.c`, created in `mapnotify` straddling `scene_surface`, destroyed with the client
-- [ ] T050 [US2] Suppress `deco_above` unconditionally while the client is fullscreen; make `deco_below` follow the existing border suppression rules (FR-016)
+- [x] T049 [US2] Add `deco_below` and `deco_above` scene trees to `Client` in `src/mango.c`, created in `mapnotify` straddling `scene_surface`, destroyed with the client
+- [x] T050 [US2] Suppress `deco_above` unconditionally while the client is fullscreen; make `deco_below` follow the existing border suppression rules (FR-016)
 
 ### 4d. Decoration lifecycle
 
-- [ ] T051 [US2] Create `src/deco/decoration.h` implementing `Decoration` per data-model E-04: anchor, extent, standoff, layer, stretch axes, paint ref, generation
-- [ ] T052 [US2] Compute decoration geometry per frame from `c->animation.current` in the existing draw chain, so decorations follow motion with zero script cost
-- [ ] T053 [US2] Tear down all decorations for a client in `destroynotify` in `src/mango.c`, before the `Client` is freed, alongside the existing `lua_handle_free(c)`
+- [x] T051 [US2] Create `src/deco/decoration.h` implementing `Decoration` per data-model E-04: anchor, extent, standoff, layer, stretch axes, paint ref, generation
+- [x] T052 [US2] Compute decoration geometry per frame from `c->animation.current` in the existing draw chain, so decorations follow motion with zero script cost
+- [x] T053 [US2] Tear down all decorations for a client in `destroynotify` in `src/mango.c`, before the `Client` is freed, alongside the existing `lua_handle_free(c)`
 
 ### 4e. Hook multiplexing
 
@@ -208,20 +208,20 @@ on one tag; it appears correctly, follows the window, and vanishes with it.
 
 ### 4f. Lua bindings
 
-- [ ] T062 [US2] Create `src/lua_canvas.h` with the canvas and decoration bindings and the thunk that installs `paint_fn`; `#include` it from `src/mango.c` **after** `lua_plugin.h` since it needs `L`
-- [ ] T063 [US2] Implement `LuaCanvasSlot` handles per data-model E-06 with a free-list head and a handle cached on the canvas struct. The existing `lua_handle_alloc/_free/_of` are O(n) scans over 512 slots, which is fine for clients but not for canvases resolved per draw call
-- [ ] T064 [US2] Implement `mango.deco.attach/detach/redraw/damage` per `contracts/lua-api.md` §3. `on_click`/`on_enter`/`on_leave` are **accepted and rejected** with `"pointer interaction not yet supported"` — never silently ignored (FR-029)
-- [ ] T065 [US2] Implement the drawing context userdata with the method set in `contracts/lua-api.md` §5. One metatable built complete at registration time; `luaL_setmetatable`; all coordinates via `luaL_checknumber`; enum setters take strings mapped in C
-- [ ] T066 [US2] Implement the `save`/`restore` depth guard. An unbalanced `restore` raises; leftover saves unwind after the callback. Without this, one stray `restore` latches `CAIRO_STATUS_INVALID_RESTORE`, after which the context **silently ignores every operation and cannot be reset** (research D-19)
-- [ ] T067 [US2] Implement `LuaPaintCtx` with the `paint_epoch` from data-model E-07. Generation answers "does the canvas exist"; the epoch answers "is this `cairo_t` alive". A script drawing from a timer with a stashed context must get a Lua error, not heap corruption
-- [ ] T068 [US2] Add a `lua_in_paint` flag distinct from `lua_in_hook`. Mutating APIs **raise** during paint rather than being dropped: `src/mango.c:5620` iterates clients with `wl_list_for_each`, not `_safe`, so a script-triggered destroy inside paint is a use-after-free of the iterator (research D-17)
-- [ ] T069 [US2] Implement paint error containment: `lua_pcall` with a `debug.traceback` message handler, **do not call `set_buffer` on failure** so the last good pixels stay on screen, rate-limit the stderr message, and disable the callback after 10 consecutive failures
+- [x] T062 [US2] Create `src/lua_canvas.h` with the canvas and decoration bindings and the thunk that installs `paint_fn`; `#include` it from `src/mango.c` **after** `lua_plugin.h` since it needs `L`
+- [x] T063 [US2] Implement `LuaCanvasSlot` handles per data-model E-06 with a free-list head and a handle cached on the canvas struct. The existing `lua_handle_alloc/_free/_of` are O(n) scans over 512 slots, which is fine for clients but not for canvases resolved per draw call
+- [x] T064 [US2] Implement `mango.deco.attach/detach/redraw/damage` per `contracts/lua-api.md` §3. `on_click`/`on_enter`/`on_leave` are **accepted and rejected** with `"pointer interaction not yet supported"` — never silently ignored (FR-029)
+- [x] T065 [US2] Implement the drawing context userdata with the method set in `contracts/lua-api.md` §5. One metatable built complete at registration time; `luaL_setmetatable`; all coordinates via `luaL_checknumber`; enum setters take strings mapped in C
+- [x] T066 [US2] Implement the `save`/`restore` depth guard. An unbalanced `restore` raises; leftover saves unwind after the callback. Without this, one stray `restore` latches `CAIRO_STATUS_INVALID_RESTORE`, after which the context **silently ignores every operation and cannot be reset** (research D-19)
+- [x] T067 [US2] Implement `LuaPaintCtx` with the `paint_epoch` from data-model E-07. Generation answers "does the canvas exist"; the epoch answers "is this `cairo_t` alive". A script drawing from a timer with a stashed context must get a Lua error, not heap corruption
+- [x] T068 [US2] Add a `lua_in_paint` flag distinct from `lua_in_hook`. Mutating APIs **raise** during paint rather than being dropped: `src/mango.c:5620` iterates clients with `wl_list_for_each`, not `_safe`, so a script-triggered destroy inside paint is a use-after-free of the iterator (research D-17)
+- [x] T069 [US2] Implement paint error containment: `lua_pcall` with a `debug.traceback` message handler, **do not call `set_buffer` on failure** so the last good pixels stay on screen, rate-limit the stderr message, and disable the callback after 10 consecutive failures
 
 ### 4g. Gates 4, 5, 6
 
-- [ ] T070 [US2] Gate 4: two scripts registering the same event both observe every fire; `mango.off` on the first stops only the first; shipped `session.lua` and `rules.lua` both work simultaneously, which they do not today
-- [ ] T071 [US2] Gate 5: a script attaching a solid-colour decoration; confirm anchor, tracking through move/resize/open/close, and clean removal on close
-- [ ] T072 [US2] Gate 6: a deliberately broken paint function. Confirm a traceback in the log, **the previously drawn pixels still on screen**, the compositor running, other decorations unaffected, and the message rate-limited rather than repeating at frame rate
+- [x] T070 [US2] Gate 4: two scripts registering the same event both observe every fire; `mango.off` on the first stops only the first; shipped `session.lua` and `rules.lua` both work simultaneously, which they do not today
+- [x] T071 [US2] Gate 5: a script attaching a solid-colour decoration; confirm anchor, tracking through move/resize/open/close, and clean removal on close
+- [x] T072 [US2] Gate 6: a deliberately broken paint function. Confirm a traceback in the log, **the previously drawn pixels still on screen**, the compositor running, other decorations unaffected, and the message rate-limited rather than repeating at frame rate
 
 **Checkpoint**: US2 is complete. Scripts can draw arbitrary decorations.
 
@@ -237,12 +237,12 @@ matches its name.
 - [x] T073 [P] [US3] Vendor `lib/gears/shape.lua` to `assets/vendor/awesome/shape.lua`. Four edits only: inline the nine-line `gears.math.sign`, repoint the `gears.matrix` require, preserve the `@author`/`@copyright` LDoc tags roughly 40 lines in, add a dated modification notice
 - [x] T074 [P] [US3] Vendor `lib/gears/matrix.lua` to `assets/vendor/awesome/matrix.lua`. Delete the load-time `require("lgi").cairo` at line 9 and rewrite `to_cairo_matrix`; everything else is pure table arithmetic
 - [x] T075 [P] [US3] Add `LICENSE.awesome` at the repository root matching the `LICENSE.dwl` convention. AwesomeWM is GPL-2.0-or-later, which combines into this project's GPL-3.0. The files carry **no license headers**, only LDoc tags, so the obligation is preserving those plus a modification notice
-- [ ] T076 [US3] Create `assets/deco/init.lua` as the mango-owned wrapper exposing `mango.deco.shape.*` over the vendored files, so our own shapes are added without touching the imports
-- [ ] T077 [US3] Reimplement the useful part of `gears/color.lua` as `assets/deco/color.lua` — hex parsing and the `"x0,y0:x1,y1:stops"` gradient grammar, roughly 60-80 lines. Do not vendor: every `create_*_pattern` is a wrapper around a C constructor and named colours route through Pango
-- [ ] T078 [US3] Implement the pattern userdata and `mango.deco.pattern.solid/linear/radial` per `contracts/lua-api.md` §6, with `__gc` calling `cairo_pattern_destroy`. Bind `cairo_extend_t` as a string mapped in C
-- [ ] T079 [US3] Support both call forms in `cr:transform` — a matrix object and six numbers — since the vendored shape library passes a matrix while hand-written scripts find numbers easier
+- [x] T076 [US3] Create `assets/deco/init.lua` as the mango-owned wrapper exposing `mango.deco.shape.*` over the vendored files, so our own shapes are added without touching the imports
+- [x] T077 [US3] Reimplement the useful part of `gears/color.lua` as `assets/deco/color.lua` — hex parsing and the `"x0,y0:x1,y1:stops"` gradient grammar, roughly 60-80 lines. Do not vendor: every `create_*_pattern` is a wrapper around a C constructor and named colours route through Pango
+- [x] T078 [US3] Implement the pattern userdata and `mango.deco.pattern.solid/linear/radial` per `contracts/lua-api.md` §6, with `__gc` calling `cairo_pattern_destroy`. Bind `cairo_extend_t` as a string mapped in C
+- [x] T079 [US3] Support both call forms in `cr:transform` — a matrix object and six numbers — since the vendored shape library passes a matrix while hand-written scripts find numbers easier
 - [x] T080 [US3] Install the vendored and wrapper Lua under `share/mango/lua/` in `meson.build`, following the existing `assets/util/` install rules
-- [ ] T081 [US3] Gate 7: a script drawing all 23 shapes side by side; a single screenshot in which every shape matches its name. Note in the artifact that `shape.radial_progress` paints directly with ten `stroke` calls rather than only appending to the path — inherited from upstream, documented rather than silently inconsistent
+- [x] T081 [US3] Gate 7: a script drawing all 23 shapes side by side; a single screenshot in which every shape matches its name. Note in the artifact that `shape.radial_progress` paints directly with ten `stroke` calls rather than only appending to the path — inherited from upstream, documented rather than silently inconsistent
 
 **Checkpoint**: US3 complete. The canvas is usable without writing bezier maths.
 
@@ -277,8 +277,8 @@ eases into place afterwards, with a configured delay visibly taking effect.
 - [x] T093 [P] Add `mango.deco.*` documentation under `docs/`, which currently has no Lua API reference at all — `grep -rn "set_config" docs/` returns nothing
 - [x] T094 [P] Update the feature's `Active feature work` section in `CLAUDE.md` to reflect shipped state
 - [x] T095 Run `./format.sh` and confirm the diff contains only formatting in files this feature did not otherwise touch
-- [ ] T096 Full-tree regression pass in the guest against Gate 0 artifacts, with every gate's screenshot collected under `~/shots/` and referenced from the completion report
-- [ ] T097 Write the completion report naming what was verified, by which gate, and **what was not**: fractional output scale cannot be exercised (all three displays are scale 1.0), and the eight deferred defects below remain open
+- [x] T096 Full-tree regression pass in the guest against Gate 0 artifacts, with every gate's screenshot collected under `~/shots/` and referenced from the completion report
+- [x] T097 Write the completion report naming what was verified, by which gate, and **what was not**: fractional output scale cannot be exercised (all three displays are scale 1.0), and the eight deferred defects below remain open
 
 ### Deferred defects — filed, not fixed here
 
