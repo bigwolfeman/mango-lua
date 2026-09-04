@@ -99,6 +99,58 @@ animation_curve_opafadein=0.46,1.0,0.29,0.99
 animation_curve_opafadeout=0.5,0.5,0.5,0.5
 ```
 
+## Decoration motion
+
+Script-drawn decorations (`mango.deco.*`) are children of their window's scene
+tree, so a move, resize or tag animation carries them along with no script and
+no repaint. These five keys control what happens once the window stops.
+
+The *settle* is the transition over that stop. The window takes its final box
+immediately; the decorations keep the box they had, hold for `deco_settle_delay`
+milliseconds, then ease into place over `deco_settle_duration`. It is what
+separates a decoration welded to the window from one that trails it.
+
+| Setting | Type | Default | Range | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `deco_settle_duration` | integer | `animation_duration_move` | 0-2000 | Settle length, ms |
+| `deco_settle_delay` | integer | `0` | 0-500 | Hold before the settle starts, ms |
+| `deco_settle_curve` | string | `animation_curve_move` | - | Settle bezier curve, four numbers |
+| `deco_repaint_threshold` | integer | `25` | 1-100 | Size drift, as a percentage of the last painted size, past which a decoration is redrawn rather than stretched |
+| `deco_paint_budget` | integer | `32` | 1-256 | Script paint calls allowed per frame |
+
+`deco_settle_duration` and `deco_settle_curve` inherit from the corresponding
+move keys, so raising `animation_duration_move` lengthens the settle too unless
+you name a value of your own. Setting `deco_settle_duration=0` is a value, not
+"unset": the decorations snap with the window.
+
+`deco_settle_delay` is capped at 500 ms. A decoration trailing further than that
+stops reading as style and starts reading as lag.
+
+`deco_repaint_threshold` is the throttle that keeps a resize cheap. A decoration
+that declares itself stretchable along an axis is never redrawn for a size change
+on that axis: the scene node scales the pixels it already has. One that does not
+is redrawn, but only once the size has drifted past this percentage, and no more
+than five times over a single resize gesture however long the gesture lasts. The
+last of those five is the one that runs when the settle finishes, so the pixels
+always end up correct.
+
+`deco_paint_budget` is a ceiling on how much script drawing one frame may do.
+Past it, repaints are deferred to a later frame and a warning naming the
+decoration is logged. Compositor frame rate always wins over decoration
+freshness.
+
+```ini
+# no delay, half-second settle, redraw at 25% drift, 32 paints a frame
+deco_settle_delay=0
+deco_repaint_threshold=25
+deco_paint_budget=32
+
+# a decoration that trails a quarter second behind, then eases in over one second
+deco_settle_delay=250
+deco_settle_duration=1000
+deco_settle_curve=0.46,1.0,0.29,0.99
+```
+
 ## Tag Animation Direction
 
 Control the direction of tag switch animations.

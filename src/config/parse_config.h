@@ -271,6 +271,20 @@ typedef struct {
 	double animation_curve_opafadein[4];
 	double animation_curve_opafadeout[4];
 
+	/* Decoration motion, contracts/config-keys.md §2.
+	 *
+	 * deco_settle_duration and deco_settle_curve default to the corresponding
+	 * move keys rather than to a literal, so the two `_set` flags below record
+	 * whether the config file named them. override_config() resolves the
+	 * inheritance; nothing outside it reads the flags. */
+	int32_t deco_settle_duration;
+	int32_t deco_settle_delay;
+	double deco_settle_curve[4];
+	int32_t deco_repaint_threshold; /* percent of the last painted size */
+	int32_t deco_paint_budget;		/* script paint calls per output frame */
+	bool deco_settle_duration_set;
+	bool deco_settle_curve_set;
+
 	int32_t scroller_structs;
 	float scroller_default_proportion;
 	float scroller_default_proportion_single;
@@ -1777,6 +1791,25 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 					value);
 			return false;
 		}
+	} else if (strcmp(key, "deco_settle_duration") == 0) {
+		config->deco_settle_duration = atoi(value);
+		config->deco_settle_duration_set = true;
+	} else if (strcmp(key, "deco_settle_delay") == 0) {
+		config->deco_settle_delay = atoi(value);
+	} else if (strcmp(key, "deco_settle_curve") == 0) {
+		int32_t num = parse_double_array(value, config->deco_settle_curve, 4);
+		if (num != 4) {
+			fprintf(stderr,
+					"\033[1m\033[31m[ERROR]:\033[33m Failed to parse "
+					"deco_settle_curve: %s\n",
+					value);
+			return false;
+		}
+		config->deco_settle_curve_set = true;
+	} else if (strcmp(key, "deco_repaint_threshold") == 0) {
+		config->deco_repaint_threshold = atoi(value);
+	} else if (strcmp(key, "deco_paint_budget") == 0) {
+		config->deco_paint_budget = atoi(value);
 	} else if (strcmp(key, "scroller_structs") == 0) {
 		config->scroller_structs = atoi(value);
 	} else if (strcmp(key, "scroller_default_proportion") == 0) {
@@ -3874,6 +3907,10 @@ void free_baked_points(void) {
 		free(baked_points_opafadeout);
 		baked_points_opafadeout = NULL;
 	}
+	if (baked_points_decosettle) {
+		free(baked_points_decosettle);
+		baked_points_decosettle = NULL;
+	}
 }
 
 void free_config(void) {
@@ -4169,6 +4206,22 @@ void override_config(void) {
 		CLAMP_INT(config.animation_duration_close, 1, 50000);
 	config.animation_duration_focus =
 		CLAMP_INT(config.animation_duration_focus, 1, 50000);
+
+	/* Decoration motion, contracts/config-keys.md §2. Resolved after the move
+	 * keys are clamped, so an inherited duration inherits the clamped value
+	 * and not the raw one. */
+	if (!config.deco_settle_duration_set)
+		config.deco_settle_duration = (int32_t)config.animation_duration_move;
+	if (!config.deco_settle_curve_set)
+		memcpy(config.deco_settle_curve, config.animation_curve_move,
+			   sizeof(config.deco_settle_curve));
+	config.deco_settle_duration =
+		CLAMP_INT(config.deco_settle_duration, 0, 2000);
+	config.deco_settle_delay = CLAMP_INT(config.deco_settle_delay, 0, 500);
+	config.deco_repaint_threshold =
+		CLAMP_INT(config.deco_repaint_threshold, 1, 100);
+	config.deco_paint_budget = CLAMP_INT(config.deco_paint_budget, 1, 256);
+
 	config.scroller_default_proportion =
 		CLAMP_FLOAT(config.scroller_default_proportion, 0.1f, 1.0f);
 	config.scroller_default_proportion_single =
@@ -4523,6 +4576,18 @@ void set_value_default() {
 	config.animation_curve_opafadeout[1] = 0.5;
 	config.animation_curve_opafadeout[2] = 0.5;
 	config.animation_curve_opafadeout[3] = 0.5;
+
+	/* contracts/config-keys.md §2. duration and curve are left at the values
+	 * they inherit from, and marked unset, so override_config() can tell an
+	 * explicit `deco_settle_duration=500` from the inherited one. */
+	config.deco_settle_duration = (int32_t)config.animation_duration_move;
+	config.deco_settle_duration_set = false;
+	config.deco_settle_delay = 0;
+	memcpy(config.deco_settle_curve, config.animation_curve_move,
+		   sizeof(config.deco_settle_curve));
+	config.deco_settle_curve_set = false;
+	config.deco_repaint_threshold = 25;
+	config.deco_paint_budget = 32;
 
 	config.groupbardata.fg_color[0] = 0xc4 / 255.0f;
 	config.groupbardata.fg_color[1] = 0x93 / 255.0f;

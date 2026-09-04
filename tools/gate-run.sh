@@ -61,6 +61,36 @@ if [ "$X11" = 1 ]; then
         DISPLAY="$xdisp" \
         xterm -T gate-x11 -e sleep 600 >>"$MANGO_HARNESS_ROOT/client.log" 2>&1 &
     sleep 2.5
+    # Xwayland plus xterm can take longer than 2.5s to map on a loaded machine,
+    # and when it does the capture records one client instead of two: the
+    # manifest then differs from the baseline for a reason that has nothing to
+    # do with the change under test. Observed once during an L4-MOTION gate run,
+    # where the x11 scenario reported `unfocused no pixels matching 00ffff`.
+    #
+    # The 2.5s sleep above is kept exactly as it was, so a client that maps in
+    # time is captured at the same moment it always was and the baseline stays
+    # valid. This only ever adds time, and only when the client is late.
+    #
+    # Captured into a variable, not piped into grep: `set -o pipefail` plus
+    # grep -q closing the pipe early makes the pipeline report failure even on
+    # a match, and the loop would then never break.
+    #
+    # Matched on client-geom.py's `xwl=1`, one field per line, rather than on
+    # the raw JSON: a glob over the JSON matches "is_xwayland" followed anywhere
+    # by "true", which the *wayland* client satisfies through its own
+    # "is_focused": true, and the wait would break immediately having proved
+    # nothing.
+    #
+    # Captured into a variable, not piped into grep: `set -o pipefail` plus
+    # grep -q closing the pipe early makes the pipeline report failure even on
+    # a match, and the loop would then never break.
+    for _ in $(seq 1 40); do
+        xgeom="$(mango_msg get all-clients 2>/dev/null | ./tools/client-geom.py 2>/dev/null || true)"
+        case "$xgeom" in
+            *xwl=1*) break ;;
+        esac
+        sleep 0.25
+    done
 fi
 
 sleep "$SETTLE"
