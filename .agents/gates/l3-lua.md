@@ -15,7 +15,7 @@ the geometry the compositor reports. A full run is 54 assertions in 56s.
 - [x] G1: the header exists and is included after lua_plugin.h
   CHECK: grep -n "lua_plugin.h\|lua_canvas.h" src/mango.c | tail -2
   EXPECT: /lua_canvas.h/
-  EVIDENCE: 1257: * lua_plugin.h owns, so it comes AFTER. */ | 1258:#include "lua_canvas.h"
+  EVIDENCE: 1343: * lua_plugin.h owns, so it comes AFTER. */ | 1344:#include "lua_canvas.h"
       (ui_client.h sits between them; all three inside the same `#ifdef
       LUA_PLUGIN`.)
 

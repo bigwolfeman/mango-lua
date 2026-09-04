@@ -37,13 +37,22 @@ prove the change is invisible. No configuration, no rendering change yet.
   EXPECT: GATE: identical to tools/gate-baseline/manifest.txt
   EVIDENCE: GATE: identical to tools/gate-baseline/manifest.txt
 
-- [x] G7: formatting is clean, so the diff is reviewable
-  CHECK: ./format.sh >/dev/null 2>&1; git diff --stat -- src/ | tail -1
-  EXPECT: /changed/
-  EVIDENCE: 4 files changed, 109 insertions(+), 1 deletion(-)
-    repo-wide and also reformats src/common/json_mini.{c,h}, which were
-    unformatted at HEAD and which this leaf does not own; those two were
-    reverted, which is why the CHECK's own run reported 8 files.
+- [ ] G7: formatting is clean, so the diff is reviewable
+  CHECK: rm -rf /tmp/fmt-l1bw && cp -a src /tmp/fmt-l1bw && ./format.sh >/dev/null 2>&1 && diff -rq /tmp/fmt-l1bw src | wc -l
+  EXPECT: /^0\s*$/m
+  EVIDENCE: pending
+  NOTE: the first version of this CHECK was `git diff --stat -- src/ | tail -1`
+    against /changed/, which asserted that a diff *exists*. That was true while
+    this leaf held uncommitted work and became false the moment the tree was
+    committed, so the gate failed on a tree that was in fact correctly
+    formatted. It also never measured its own claim: a diff existing says
+    nothing about whether format.sh had to change anything. This version
+    snapshots src/, runs format.sh, and requires zero differing files, which
+    holds on a clean tree and on a dirty one. Same measurement as l5-polish G9.
+    Original finding, kept because it still explains a choice in this leaf:
+    format.sh runs repo-wide and also reformats src/common/json_mini.{c,h},
+    which were unformatted at HEAD and which this leaf does not own; those two
+    were reverted here and formatted separately in commit 2600e0e.
 
 <!--
 G3's CHECK was rewritten. The original was

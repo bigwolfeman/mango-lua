@@ -17,5 +17,9 @@ for fn in calculate_animation_curve_at init_baked_points find_animation_curve_at
     grep -q "$fn" "$OUT/curve-spliced.inc" || { echo "splice missed $fn" >&2; exit 1; }
 done
 
+# Remove the old binary first. Otherwise a build failure leaves a stale
+# probe that still runs and still prints a plausible answer about source
+# it no longer compiles against.
+rm -f "$OUT/curve-probe"
 cc -O0 -g -Wall -Wextra -I"$OUT" -o "$OUT/curve-probe" "$OUT/curve-probe.c" -lm
 echo "built $OUT/curve-probe from $(wc -l < "$OUT/curve-spliced.inc") spliced lines"

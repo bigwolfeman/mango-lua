@@ -19,7 +19,7 @@ struct dvec2 {
 	double x, y;
 };
 
-enum { MOVE, OPEN, TAG, CLOSE, FOCUS, OPAFADEIN, OPAFADEOUT };
+enum { MOVE, OPEN, TAG, CLOSE, FOCUS, OPAFADEIN, OPAFADEOUT, DECOSETTLE };
 
 /* Only the fields the spliced code reads. Defaults copied from
  * src/config/parse_config.h:4198 and its siblings. */
@@ -31,11 +31,12 @@ static struct {
 	double animation_curve_focus[4];
 	double animation_curve_opafadein[4];
 	double animation_curve_opafadeout[4];
+	double deco_settle_curve[4];
 } config;
 
 static struct dvec2 *baked_points_move, *baked_points_open, *baked_points_tag,
 	*baked_points_close, *baked_points_focus, *baked_points_opafadein,
-	*baked_points_opafadeout;
+	*baked_points_opafadeout, *baked_points_decosettle;
 
 #include "curve-spliced.inc"
 
@@ -49,6 +50,7 @@ int main(void) {
 		config.animation_curve_focus[i] = def[i];
 		config.animation_curve_opafadein[i] = def[i];
 		config.animation_curve_opafadeout[i] = def[i];
+		config.deco_settle_curve[i] = def[i];
 	}
 	init_baked_points();
 

@@ -23,24 +23,42 @@ TIMEOUT=900
 
 python3 - <<'PY'
 import pathlib, re
-reset = kept = 0
+reset = kept = restored = 0
 for p in sorted(pathlib.Path(".agents/gates").glob("*.md")):
     lines = p.read_text().split("\n"); out, i = [], 0
     while i < len(lines):
-        m = re.match(r'^- \[x\] (G\d+):', lines[i])
+        # Anchored, and the gate ID is required. An earlier version of this
+        # reset rewrote every `- [x]` in the file, which silently corrupted a
+        # sentence in l4-motion.md that quotes a checkbox while explaining
+        # gate-check.mjs's re-run rule. Prose is not a gate; only a line that
+        # starts one may be touched.
+        m = re.match(r'^- \[([ x])\] (G\d+):', lines[i])
         if m:
+            ticked = m.group(1) == "x"
             block, j = [lines[i]], i + 1
             while j < len(lines) and not re.match(r'^- \[[ x]\] G\d+:', lines[j]) \
                   and not lines[j].startswith("ABANDON"):
                 block.append(lines[j]); j += 1
-            if "  CHECK:" in "\n".join(block):
-                block[0] = lines[i].replace("- [x]", "- [ ]", 1); reset += 1
-            else:
+            body = "\n".join(block)
+            has_check = "  CHECK:" in body
+            ev = re.search(r'  EVIDENCE: (.*)', body)
+            real_ev = bool(ev and ev.group(1).strip() not in ("", "pending"))
+            if has_check:
+                # Force a re-run: the script only executes unticked gates.
+                if ticked:
+                    block[0] = lines[i].replace("- [x]", "- [ ]", 1); reset += 1
+            elif real_ev:
+                # Manual gate. It cannot be re-executed, so it stands on the
+                # evidence recorded against it. Leaving it unticked would report
+                # it unmet forever and bury the real failures in noise.
+                if not ticked:
+                    block[0] = lines[i].replace("- [ ]", "- [x]", 1); restored += 1
                 kept += 1
             out.extend(block); i = j; continue
         out.append(lines[i]); i += 1
     p.write_text("\n".join(out))
-print(f"reset {reset} runnable gates; kept {kept} manual gates on their recorded evidence")
+print(f"reset {reset} runnable gates; {kept} manual gates stand on recorded "
+      f"evidence ({restored} restored)")
 PY
 
 fail=0
