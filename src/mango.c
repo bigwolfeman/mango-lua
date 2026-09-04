@@ -403,6 +403,10 @@ struct Client {
 	struct wl_listener commmitx11;
 #endif
 	struct client_bw bw;
+	/* Per-edge width the border was last laid out for. Only the drawn width
+	 * varies with state, so this is how client_draw_frame() notices that a
+	 * focus or urgency change has left the border a state behind. */
+	struct client_bw drawn_bw;
 	uint32_t tags, oldtags, mini_restore_tag;
 	bool dirty;
 	uint32_t configure_serial;
@@ -1148,6 +1152,7 @@ struct Pertag {
 	struct TagScrollerState *scroller_state[LENGTH(tags) + 1];
 };
 #include "config/parse_config.h"
+#include "deco/border.h"
 
 static struct wl_signal mango_print_status;
 
@@ -5717,6 +5722,14 @@ void setborder_color(Client *c) {
 	memcpy(c->opacity_animation.target_border_color, border_color,
 		   sizeof(c->opacity_animation.target_border_color));
 	client_set_border_color(c, border_color);
+
+	/* State drives the width as well as the colour. A colour change damages
+	 * the scene and so brings a frame with it, but two states are allowed to
+	 * share a colour and differ only in width, and that combination damages
+	 * nothing. Ask for the frame; client_draw_frame() decides what to
+	 * repaint in it. */
+	if (client_border_needs_relayout(c))
+		wlr_output_schedule_frame(c->mon->wlr_output);
 }
 
 void exchange_two_client(Client *c1, Client *c2) {

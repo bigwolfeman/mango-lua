@@ -166,8 +166,10 @@ mango.get_clients_by_appid("kitty")    -- array of client tables
 mango.get_client_by_pid(pid)           -- single client table or nil
 
 -- Config
-mango.get_config("border_width")
-mango.set_config("border_width", "2")  -- hot-applies the config change
+mango.get_config("borderpx")           -- reads the top edge
+mango.set_config("borderpx", 2)        -- hot-applies the config change
+mango.set_config("borderpx_top", 8)    -- one edge only
+mango.set_config("focusborderpx", 3)   -- width drawn while focused
 
 -- Timers
 local id = mango.timer(secs, fn)        -- one-shot

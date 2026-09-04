@@ -30,8 +30,12 @@ void set_rect_size(struct wlr_scene_rect *rect, int32_t width, int32_t height) {
 }
 
 struct fx_corner_radii set_client_corner_location(Client *c) {
+	/* The per-edge rule first: a corner is rounded only where its two
+	 * adjoining edges are painted at the same width. The monitor-edge
+	 * suppression below then squares whatever still survives, so the two
+	 * rules compose instead of one replacing the other. */
 	struct fx_corner_radii current_corner_location =
-		corner_radii_all(config.border_radius);
+		border_corner_radii(client_border_drawn(c), config.border_radius);
 
 	if (client_is_ignore_output_clip(c))
 		return current_corner_location;
@@ -300,13 +304,18 @@ void client_draw_shadow(Client *c, struct ivec2 offsets) {
 			? corner_radii_none()
 			: set_client_corner_location(c);
 
-	/* The shadow hugs either the surface rect or the full geometry rect.
-	 * That choice is one bit, not a width: the scalar offset this replaces
-	 * only ever selected between the two, and its nonzero-width test was
-	 * dead code because both arms agree when the width is zero. */
-	struct client_bw inset = hit_no_border ? c->bw : client_bw_uniform(0);
-
 	struct wlr_box cur = c->animation.current;
+
+	/* The shadow hugs either the surface rect or the outside of the painted
+	 * ring. That choice is one bit, not a width: the scalar offset this
+	 * replaces only ever selected between the two, and its nonzero-width
+	 * test was dead code because both arms agree when the width is zero.
+	 * The second arm is the reserved-minus-drawn band rather than zero, so a
+	 * state that paints a thinner border does not leave the shadow floating
+	 * away from it. With drawn == reserved the band is zero and this is the
+	 * full geometry rect, exactly as before. */
+	struct client_bw inset =
+		hit_no_border ? c->bw : client_border_band(c, offsets, cur).gap;
 	struct wlr_box client_box = {
 		.x = inset.left,
 		.y = inset.top,
@@ -570,31 +579,37 @@ void client_draw_split_border(Client *c, bool hit_no_border,
 		wlr_scene_node_set_enabled(&c->splitindicator[1]->node, false);
 	}
 
+	/* The split indicator replaces part of the painted ring, so it lives in
+	 * the ring's coordinates, not the client's. With drawn == reserved the
+	 * band is the client box and every term below is unchanged. */
 	struct wlr_box fullgeom = c->animation.current;
-	struct client_bw bw = c->bw;
-	int32_t left = offsets.x, right = offsets.width, top = offsets.y,
-			bottom = offsets.height;
+	struct border_band band = client_border_band(c, offsets, fullgeom);
+	struct client_bw drw = band.drawn;
+	int32_t left = band.trim.x, right = band.trim.width, top = band.trim.y,
+			bottom = band.trim.height;
 
 	int32_t border_down_width =
-		GEZERO(fullgeom.width - 2 * config.border_radius -
+		GEZERO(band.width - 2 * config.border_radius -
 			   GEZERO((left + right) - config.border_radius));
 	int32_t border_down_height =
-		GEZERO(bw.bottom - bottom - GEZERO(top + bw.bottom - fullgeom.height));
+		GEZERO(drw.bottom - bottom - GEZERO(top + drw.bottom - band.height));
 
 	int32_t border_right_width =
-		GEZERO(bw.right - right - GEZERO(left + bw.right - fullgeom.width));
+		GEZERO(drw.right - right - GEZERO(left + drw.right - band.width));
 	int32_t border_right_height =
-		GEZERO(fullgeom.height - 2 * config.border_radius -
+		GEZERO(band.height - 2 * config.border_radius -
 			   GEZERO((top + bottom) - config.border_radius));
 
 	int32_t border_down_x =
+		band.gap.left +
 		GEZERO(config.border_radius + GEZERO(left - config.border_radius));
-	int32_t border_down_y = GEZERO(fullgeom.height - bw.bottom) +
-							GEZERO(top + bw.bottom - fullgeom.height);
+	int32_t border_down_y = band.gap.top + GEZERO(band.height - drw.bottom) +
+							GEZERO(top + drw.bottom - band.height);
 
-	int32_t border_right_x = GEZERO(fullgeom.width - bw.right) +
-							 GEZERO(left + bw.right - fullgeom.width);
+	int32_t border_right_x = band.gap.left + GEZERO(band.width - drw.right) +
+							 GEZERO(left + drw.right - band.width);
 	int32_t border_right_y =
+		band.gap.top +
 		GEZERO(config.border_radius + GEZERO(top - config.border_radius));
 
 	set_rect_size(c->splitindicator[0], border_down_width, border_down_height);
@@ -617,6 +632,7 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 			wlr_scene_node_set_enabled(&c->border->node, false);
 			wlr_scene_node_set_position(&c->scene_surface->node, 0, 0);
 		}
+		c->drawn_bw = client_border_drawn(c);
 		return;
 	} else {
 		if (!c->border->node.enabled)
@@ -626,12 +642,6 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 	bool hit_no_border = check_hit_no_border(c);
 	client_draw_split_border(c, hit_no_border, offsets);
 
-	struct fx_corner_radii current_corner_location =
-		c->isfullscreen || (config.no_radius_when_single && c->mon &&
-							c->mon->visible_tiling_clients == 1)
-			? corner_radii_none()
-			: set_client_corner_location(c);
-
 	if (hit_no_border && config.smartgaps) {
 		c->bw = client_bw_uniform(0);
 		c->fake_no_border = true;
@@ -640,37 +650,60 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 		wlr_scene_node_set_position(&c->scene_surface->node, c->bw.left,
 									c->bw.top);
 		c->fake_no_border = true;
+		c->drawn_bw = client_border_drawn(c);
 		return;
 	} else if (!c->isfullscreen && VISIBLEON(c, c->mon)) {
 		c->bw = c->isnoborder ? client_bw_uniform(0) : config_border_reserved();
 		c->fake_no_border = false;
 	}
 
+	/* c->bw is final for this frame, so the drawn widths derived from it are
+	 * what the rest of this function paints. */
+	c->drawn_bw = client_border_drawn(c);
+
+	/* Corner radii are read after the branches above, not before: they now
+	 * depend on the drawn widths, which are clamped against the c->bw those
+	 * branches write. Reading them earlier would lag one frame behind a
+	 * change of isnoborder or fake_no_border. */
+	struct fx_corner_radii current_corner_location =
+		c->isfullscreen || (config.no_radius_when_single && c->mon &&
+							c->mon->visible_tiling_clients == 1)
+			? corner_radii_none()
+			: set_client_corner_location(c);
+
 	struct wlr_box cur = c->animation.current;
 	struct client_bw bw = c->bw;
-	int32_t left = offsets.x, right = offsets.width, top = offsets.y,
-			bottom = offsets.height;
 
-	int32_t inner_surface_width = GEZERO(cur.width - bw.left - bw.right);
-	int32_t inner_surface_height = GEZERO(cur.height - bw.top - bw.bottom);
-	int32_t inner_surface_x = GEZERO(bw.left - left);
-	int32_t inner_surface_y = GEZERO(bw.top - top);
+	/* The ring is painted at the drawn width and hugs the content, so the
+	 * reserved-minus-drawn band on its outside stays transparent. The
+	 * surface keeps its reserved position below, which is what stops focus
+	 * from moving a window by a pixel. */
+	struct border_band band = client_border_band(c, offsets, cur);
+	struct client_bw drw = band.drawn;
+	int32_t left = band.trim.x, right = band.trim.width, top = band.trim.y,
+			bottom = band.trim.height;
 
-	int32_t rect_x = left;
-	int32_t rect_y = top;
-	int32_t rect_width = GEZERO(cur.width - left - right);
-	int32_t rect_height = GEZERO(cur.height - top - bottom);
+	int32_t inner_surface_width = GEZERO(band.width - drw.left - drw.right);
+	int32_t inner_surface_height = GEZERO(band.height - drw.top - drw.bottom);
+	int32_t inner_surface_x = GEZERO(drw.left - left);
+	int32_t inner_surface_y = GEZERO(drw.top - top);
+
+	int32_t rect_x = band.gap.left + left;
+	int32_t rect_y = band.gap.top + top;
+	int32_t rect_width = GEZERO(band.width - left - right);
+	int32_t rect_height = GEZERO(band.height - top - bottom);
 
 	/* Guard and body folded into one expression. The guard used to read
 	 * c->bw while the body read the local alias, which is exactly the shape
 	 * that lets a per-edge pass give the two of them different edges. */
-	inner_surface_width -= GEZERO(left - bw.left);
-	inner_surface_height -= GEZERO(top - bw.top);
+	inner_surface_width -= GEZERO(left - drw.left);
+	inner_surface_height -= GEZERO(top - drw.top);
 	if (right > 0)
-		inner_surface_width = MANGO_MIN(cur.width, inner_surface_width + right);
+		inner_surface_width =
+			MANGO_MIN(band.width, inner_surface_width + right);
 	if (bottom > 0)
 		inner_surface_height =
-			MANGO_MIN(cur.height, inner_surface_height + bottom);
+			MANGO_MIN(band.height, inner_surface_height + bottom);
 
 	struct clipped_region clipped_region = {
 		.area = {inner_surface_x, inner_surface_y, inner_surface_width,
@@ -960,8 +993,10 @@ void client_apply_clip(Client *c, float factor) {
 	struct ivec2 surface_clip_offset;
 	BufferData buffer_data;
 
-	struct fx_corner_radii current_corner_location =
-		set_client_corner_location(c);
+	/* Read after client_draw_border() below, which is where c->bw settles
+	 * for this frame. The corner rule depends on the drawn widths, and those
+	 * are clamped against c->bw. */
+	struct fx_corner_radii current_corner_location;
 
 	if (!config.animations && !c->overview_scene_surface) {
 		c->animation.running = false;
@@ -973,6 +1008,7 @@ void client_apply_clip(Client *c, float factor) {
 		surface_clip_offset = clip_to_hide(c, &clip_box, offsets);
 
 		client_draw_border(c, offsets);
+		current_corner_location = set_client_corner_location(c);
 		client_draw_shadow(c, offsets);
 		client_draw_groupbar(c, offsets);
 		client_draw_blur(c, surface_clip_offset);
@@ -1019,6 +1055,7 @@ void client_apply_clip(Client *c, float factor) {
 	surface_clip_offset = clip_to_hide(c, &clip_box, offsets);
 
 	client_draw_border(c, offsets);
+	current_corner_location = set_client_corner_location(c);
 	client_draw_shadow(c, offsets);
 	client_draw_groupbar(c, offsets);
 	client_draw_shield(c, surface_clip_offset);
@@ -1623,6 +1660,13 @@ bool client_draw_frame(Client *c) {
 		force_render = client_force_render(c);
 		need_next_tick = force_render || need_next_tick;
 	}
+
+	/* A focus or urgency change swaps the drawn width as well as the colour,
+	 * and nothing else marks the client dirty for it. Catching it here, on
+	 * the per-frame path every client passes through, covers every caller
+	 * that can move a window between states. */
+	if (client_border_needs_relayout(c))
+		c->need_output_flush = true;
 
 	if (!c->need_output_flush)
 		return client_apply_focus_opacity(c) || need_next_tick;

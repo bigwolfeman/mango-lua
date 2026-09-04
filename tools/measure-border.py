@@ -38,6 +38,11 @@ def main():
     ap.add_argument("--tol", type=int, default=8, help="per-channel tolerance")
     ap.add_argument("--radius", type=int, default=0,
                     help="expected corner radius; reported against measured")
+    ap.add_argument("--box", metavar="X,Y,W,H",
+                    help="the window's own geometry. Without it the window box is "
+                         "inferred from the bounding box of the border colour, which "
+                         "is only correct when all four edges are painted. Pass it "
+                         "for any configuration where an edge may be zero.")
     args = ap.parse_args()
 
     col = parse_color(args.color)
@@ -56,7 +61,15 @@ def main():
         print(f"no pixels matching {args.color} in {args.image}", file=sys.stderr)
         return 1
 
-    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    if args.box:
+        try:
+            bx, by, bw, bh = (int(v) for v in args.box.split(","))
+        except ValueError:
+            print(f"--box wants X,Y,W,H, got {args.box!r}", file=sys.stderr)
+            return 2
+        x0, y0, x1, y1 = bx, by, bx + bw - 1, by + bh - 1
+    else:
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
 
     # Walk inward from each edge of that box, along the box's own centre lines,
     # so a rounded corner never shortens the measurement.
@@ -70,15 +83,33 @@ def main():
             y += dy
         return n
 
+    # A run that spans the whole box means this scanline never left the border
+    # colour, which happens when the edge is unpainted and the scan is passing
+    # along a different edge's stripe. That edge is 0, not the box's full span.
+    box_w, box_h = x1 - x0 + 1, y1 - y0 + 1
     top = run(cx, y0, 0, 1)
     bottom = run(cx, y1, 0, -1)
     left = run(x0, cy, 1, 0)
     right = run(x1, cy, -1, 0)
+    if top >= box_h:
+        top = 0
+    if bottom >= box_h:
+        bottom = 0
+    if left >= box_w:
+        left = 0
+    if right >= box_w:
+        right = 0
 
     # A corner is square when the border colour reaches the box corner itself.
+    # Where both adjoining edges are unpainted there is no corner to describe,
+    # and calling that "round" would read as a positive finding.
     corners = []
-    for (x, y, name) in ((x0, y0, "tl"), (x1, y0, "tr"), (x1, y1, "br"), (x0, y1, "bl")):
-        corners.append("square" if near(px[x, y], col, args.tol) else "round")
+    for (x, y, a, b) in ((x0, y0, top, left), (x1, y0, top, right),
+                         (x1, y1, bottom, right), (x0, y1, bottom, left)):
+        if a == 0 and b == 0:
+            corners.append("none")
+        else:
+            corners.append("square" if near(px[x, y], col, args.tol) else "round")
 
     print(f"box={x0},{y0}+{x1 - x0 + 1}x{y1 - y0 + 1} "
           f"top={top} right={right} bottom={bottom} left={left} "

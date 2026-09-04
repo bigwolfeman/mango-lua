@@ -27,7 +27,9 @@ new .h to the inlined set only when it genuinely needs the statics.
 4. Macros, enums, struct declarations (Client, Monitor, Layout, Pertag...)
 5. Static global variables (`clients`, `fstack`, `mons`, `selmon`, etc.)
 6. `client/client.h` — client helper inline functions
-7. `config/preset.h`, `config/parse_config.h`
+7. `config/preset.h`, `config/parse_config.h`, then `deco/border.h`
+   — border.h resolves per-state widths and corner radii and reads
+   `config`, so it must follow parse_config.h
 8. `Pertag` struct definition (between client.h and parse_config.h)
 9. `animation/*.h`, `dispatch/bind_define.h`
 10. **`#ifdef LUA_PLUGIN` forward-decl of `static lua_State *L;`** — must be BEFORE ext-protocol/all.h so dwl-ipc.h can reference it

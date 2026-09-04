@@ -287,3 +287,40 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
 - 2026-09-04 `src/common/json_mini.{c,h}` formatted once (2600e0e) so
   `./format.sh` is a no-op on a clean tree. Three leaves each reverted these by
   hand. Landed as its own commit, mixed into no feature change.
+- 2026-09-04 **L2-BORDER verified and accepted. US1 is complete.** Both cases
+  that motivated the whole feature now work from a config file, measured:
+
+      borderpx=8 2 2 2   -> top=8 right=2 bottom=2 left=2
+                            corners=square,square,round,round
+      borderpx=6 0 0 0   -> top=6 right=0 bottom=0 left=0  (top edge only)
+      borderpx=0
+      focusborderpx=3    -> focused draws 3, unfocused draws no border pixels
+                            at all, and both geometries are unchanged
+
+  FR-004/SC-002 re-verified by the driver independently: with per-state widths
+  active, the geometry dumps either side of a focus change are identical line
+  for line. Main suite, deco suite and edge-mapping all still pass.
+
+  The leaf introduced a defect and caught it by measuring rather than reasoning:
+  making the width state-dependent is not enough, because a focus change swaps
+  the colour without marking the client dirty, so under `animations=0` the old
+  window kept a ring painted in the new colour and the newly focused one drew
+  nothing. It also measured idle CPU afterwards to rule out a repaint loop.
+
+  It corrected three more of my CHECK lines. G6 diffed geometry dumps raw,
+  but every line carries a `focus=` flag that inverts by construction, so it
+  counted 4 differing lines on correct code and could never pass. G2 was
+  satisfied by any prose comment containing "maximum". G5 had no CHECK.
+
+- 2026-09-04 **`measure-border.py` was lying about the headline case.** With
+  `borderpx=6 0 0 0` it reported `right=695 bottom=6 left=695 size=-695x-6`.
+  It inferred the window box from the bounding box of border-coloured pixels,
+  which for a top-only border is a 6px strip, so every derived number was
+  nonsense — on precisely the configuration this feature exists to produce.
+
+  Fixed: `--box X,Y,W,H` takes the window's real geometry, an edge whose scan
+  never leaves the border colour now reads 0 rather than the box's full span,
+  and a corner with both adjoining edges unpainted reports `none` instead of
+  `round`, which would have read as a positive finding. Full-ring measurements
+  are byte-identical with and without `--box`, and the Gate 0 manifest is
+  unaffected.
