@@ -400,3 +400,46 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   is no Cairo binding yet, so the probe's FFI shim stands in for one, and
   whether `debug.getinfo` yields a usable path under the compositor's loader is
   inferred rather than observed.
+- 2026-09-04 **L2-CANVAS verified and accepted.** Decorations draw, track,
+  suppress and clean up, with 27840 px measured on an X11 client. Redraw
+  semantics proven both ways: without a redraw call the canvas does not repaint
+  and the new colour is absent; with it, the old colour is gone. ASan over 12
+  open/close cycles: 0 errors, leak total byte-identical to the pre-change
+  baseline, no leak frame naming this feature. Main suite, deco suite and
+  edge-mapping all still pass.
+
+  Three defects found and fixed, each measured:
+  - **An `above` decoration swallowed every click meant for its window**,
+    because `wlr_scene_node_at()` stops at the topmost input-accepting node.
+    Measured both ways with a spliced hit-test dispatch.
+  - **`decoration_redraw()` reached nothing.** `client_draw_frame()` returns
+    early unless `need_output_flush` is set, so a dirty canvas waited for the
+    window to move. This is the same early return research D-07 flagged for the
+    settle animation; it catches anything that wants to run while a window is
+    idle, and US4 must not rediscover it.
+  - A stale destination size after a clipped repaint, found by reading.
+
+  It also caught its own ASan positive control being inverted by `pipefail`:
+  `nm | grep -q` SIGPIPEs `nm`, so the control failed exactly when the symbol
+  was present.
+
+  **`contracts/lua-api.md` corrected.** `mango.deco.damage` said the given
+  rectangle is "repainted and damaged". Only the damage half is achievable: the
+  paint callback is a Lua closure and C cannot re-run part of one. The callback
+  runs for the whole surface; the rectangle narrows the upload and composite.
+  A script author budgeting on partial repaint would have been budgeting
+  against something the implementation cannot provide.
+
+  Not verified: monitor-edge trimming never executed and is the largest
+  untested block written; partial damage has no caller; paint-failure
+  containment is unexercised and T069 owns it. Observed and left: in overview an
+  above-layer decoration measures 0 px while below still draws.
+
+- 2026-09-04 **Driver error worth recording: `git stash -u` nearly lost a
+  leaf's uncommitted work.** Merging L3-SHAPE while L2-CANVAS's output sat
+  uncommitted, I stashed with `-u`, which swept the untracked `ui/target/` Rust
+  build tree. It hit permission errors part-way, leaving the tracked edits in
+  place but `canvas.c`, `canvas.h` and `decoration.h` removed from the tree.
+  Recovered by confirming the working-tree diff was byte-identical to the
+  stash's before resetting and popping. `ui/target/` is now in `.gitignore`,
+  and the correct order is commit-then-merge, never stash-then-merge.
