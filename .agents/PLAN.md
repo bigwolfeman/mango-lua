@@ -227,3 +227,34 @@ the `mango.set_config` clamp bypass, and three lifetime and damage bugs in
   Side effect worth noting for US1: asymmetric borders already **render**
   correctly at this point, before any of T033-T036. The remaining border work
   is state resolution and the corner rule, not the drawing.
+- 2026-09-04 **L1-CAIRO verified and accepted**, branch
+  `worktree-agent-aa9e60a06cfc49bdd`. Merge tested in a scratch worktree first,
+  since L2-CONFIG holds the main tree: **no conflicts**, despite L1-BW having
+  rewritten `src/animation/client.h` around L1-CAIRO's 4-line change there.
+  Merged tree builds clean, `GATE: identical`, and my concurrency fix survived
+  the merge.
+  - The leaf turned its own manual gate into a runnable one. `tools/gate-deco.sh`
+    drives three scenarios over IPC (`groupjoin`, `groupjoin`+`groupfocus`,
+    `togglejump`) and records both a sha256 and the pixel count of the
+    decoration's own colour, so "did not draw" reports 0 rather than hiding
+    inside a hash. Re-run by the driver: `DECO GATE: identical`.
+  - It also caught itself nearly shipping a false measurement: its first T044
+    probe read 6 commits against 6 allocations, which looked like no
+    improvement, because that scenario changed the bar's width every step and
+    genuinely needed a new wrapper. The corrected scenario reads 10 commits
+    against 2 allocations.
+  - It independently found the shared `/tmp/mgh-$UID` collision I had already
+    fixed, and added the argument I had not made: a concurrent run can only
+    make a gate **differ**, never falsely match, so results that passed under
+    the old scripts still stand.
+
+- 2026-09-04 **New defect found and confirmed: `group_bar_height=0` is a
+  SIGSEGV.** Reported by L1-CAIRO, reproduced independently by the driver on
+  the unmodified tree at `c1638b8` and again on the merged feature branch:
+  exit 139 on the first window map. `parse_config.h:4003` clamps the value to
+  `[0,500]`, so zero is in range and accepted silently, while
+  `client_add_group_bar` returns early leaving `c->group_bar == NULL` and
+  `arrange.h:1135` dereferences it unguarded. Filed as
+  `.agents/notes/proposed/bug-fix/2026-09-04-group-bar-height-zero-segv.md`,
+  the seventh deferred defect and the only one that is a crash rather than a
+  visual defect.
