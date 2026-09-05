@@ -38,6 +38,28 @@ set -uo pipefail
 # another, which shows up as scenario results landing under the wrong name.
 MANGO_HARNESS_ROOT="${MANGO_HARNESS_ROOT:-$(mktemp -d /tmp/mgh.XXXXXX)}"
 MANGO_BIN="${MANGO_BIN:-./build-deco/mango}"
+
+# Which wlroots backend to drive. `headless` is the default and every gate
+# written before the guest existed relies on it: no DRM, no libinput, and so
+# no way to reach a real session even by mistake.
+#
+# `wayland` nests the compositor inside a running one. It exists for the
+# things headless structurally cannot show, all of which need an output whose
+# scale is not fixed at 1.0, or more than one output:
+#   * FR-019, a decoration redrawing when its display scale changes
+#   * anything multi-monitor
+# It is NOT a substitute for real DRM. It has no libinput devices either, so
+# it proves nothing about input handling.
+#
+# Nesting needs the OUTER compositor's socket while the inner one gets a
+# private XDG_RUNTIME_DIR of its own. Those two requirements collide, because
+# libwayland resolves WAYLAND_DISPLAY against XDG_RUNTIME_DIR. The way out is
+# that libwayland treats a WAYLAND_DISPLAY beginning with `/` as an absolute
+# path and skips XDG_RUNTIME_DIR entirely, so MANGO_HARNESS_HOST_DISPLAY is
+# resolved to an absolute path before the private runtime dir is imposed.
+MANGO_HARNESS_BACKEND="${MANGO_HARNESS_BACKEND:-headless}"
+MANGO_HARNESS_OUTPUTS="${MANGO_HARNESS_OUTPUTS:-1}"
+MANGO_HARNESS_HOST_DISPLAY="${MANGO_HARNESS_HOST_DISPLAY:-}"
 MANGO_HARNESS_PID=""
 MANGO_HARNESS_SOCK=""
 MANGO_HARNESS_LOG=""
@@ -60,14 +82,34 @@ mango_start() {
     MANGO_HARNESS_X_BEFORE="$(echo /tmp/.X11-unix/X*)"
     export MANGO_HARNESS_X_BEFORE
 
-    env -u WAYLAND_DISPLAY -u DISPLAY \
-        HOME="$MANGO_HARNESS_ROOT/home" \
-        XDG_RUNTIME_DIR="$MANGO_HARNESS_ROOT/rt" \
-        XDG_CONFIG_HOME="$MANGO_HARNESS_ROOT/home/.config" \
-        WLR_BACKENDS=headless \
-        WLR_HEADLESS_OUTPUTS=1 \
-        WLR_HEADLESS_OUTPUT_SIZE="$size" \
-        "$MANGO_BIN" -c "$conf" >>"$MANGO_HARNESS_LOG" 2>&1 &
+    if [ "$MANGO_HARNESS_BACKEND" = "wayland" ]; then
+        local outer="$MANGO_HARNESS_HOST_DISPLAY"
+        [ -n "$outer" ] || outer="${WAYLAND_DISPLAY:-wayland-0}"
+        case "$outer" in
+            /*) ;;
+            *)  outer="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$outer" ;;
+        esac
+        [ -S "$outer" ] || {
+            echo "harness: no outer compositor socket at $outer" >&2; return 1; }
+
+        env -u DISPLAY \
+            WAYLAND_DISPLAY="$outer" \
+            HOME="$MANGO_HARNESS_ROOT/home" \
+            XDG_RUNTIME_DIR="$MANGO_HARNESS_ROOT/rt" \
+            XDG_CONFIG_HOME="$MANGO_HARNESS_ROOT/home/.config" \
+            WLR_BACKENDS=wayland \
+            WLR_WL_OUTPUTS="$MANGO_HARNESS_OUTPUTS" \
+            "$MANGO_BIN" -c "$conf" >>"$MANGO_HARNESS_LOG" 2>&1 &
+    else
+        env -u WAYLAND_DISPLAY -u DISPLAY \
+            HOME="$MANGO_HARNESS_ROOT/home" \
+            XDG_RUNTIME_DIR="$MANGO_HARNESS_ROOT/rt" \
+            XDG_CONFIG_HOME="$MANGO_HARNESS_ROOT/home/.config" \
+            WLR_BACKENDS=headless \
+            WLR_HEADLESS_OUTPUTS="$MANGO_HARNESS_OUTPUTS" \
+            WLR_HEADLESS_OUTPUT_SIZE="$size" \
+            "$MANGO_BIN" -c "$conf" >>"$MANGO_HARNESS_LOG" 2>&1 &
+    fi
     MANGO_HARNESS_PID=$!
 
     # Wait for the socket rather than sleeping a guessed interval.
