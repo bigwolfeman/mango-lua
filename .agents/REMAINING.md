@@ -25,23 +25,33 @@ Aug 11 and untouched by this work. **The feature is built but not deployed.**
 - Guest testing needs the operator to boot the libvirt guest `cachyos`. Do not
   `virsh start` unasked.
 
-## Cannot be closed on this machine
+## Closed on 2026-09-05, when the guest was booted
 
-Three specification items. All need the guest or a person.
+The guest `cachy-vm` at 192.168.122.50 turned two of the three impossible
+items into measured ones. Details and reproduce commands in
+`.agents/gates/guest.md`.
 
-1. **SC-006, sustained frame rate with a decoration on every window.** Nothing
-   measures it. The headless backend has no refresh cycle to drop frames
-   against, so this cannot be faked on the host.
-2. **FR-019, redraw when display scale changes.** Implemented at
-   `src/draw/canvas.c:151`, where `scale != canvas->scale` forces
-   re-rasterisation. Read, never run. Headless renders at 1.0 only and wlroots
-   0.20 ignores `WLR_HEADLESS_OUTPUT_SIZE`.
+- **FR-019, redraw on display scale change.** Observed. Scale 1 to 2 took the
+  paint count 1 to 5; a control commit that changed no scale repainted
+  nothing; `--mutate noscale` fails.
+- **Fractional scale.** Observed at 1.5, paints 5 to 8. Unreachable on the
+  host by any route.
+- **Multi-monitor at mixed DPI.** Two outputs at scale 1 and scale 2, with a
+  decoration following its window across.
+- **The build is not host-specific.** It compiles on the guest against
+  wlroots 0.20.2 where the host has 0.20.1.
+
+## Still cannot be closed
+
+1. **SC-006, sustained frame rate.** Nothing measures it, and the guest does
+   not fix this. A virtio-gpu VM nested inside another compositor cannot give
+   a frame-timing number worth quoting. This needs real hardware, and on the
+   workstation that means the operator's own display, which is out of bounds.
+2. **Real input devices.** The nested backend has no libinput devices. Running
+   on the guest's real DRM would need its session stopped and the compositor
+   started from a seat, which has not been done.
 3. **SC-011, whether a newcomer can configure a border from the docs alone.**
    Never trialled with a person.
-
-Also unexercised, and the reason `tasks.md` annotates every "in the guest"
-task: real DRM, real input devices, multi-monitor. T006, T024 and T096 say
-"in the guest" and were run headless. The header explains the substitution.
 
 ## Waiting on the operator
 
@@ -84,6 +94,21 @@ Ranked by what they cost:
 They asked for an ssh alias and a `grim` install in a guest that was never
 booted; `tools/headless-harness.sh` replaced both. Leave them unchecked. A
 tick would claim work nobody did.
+
+## Working on the guest
+
+    ssh wolfe@192.168.122.50          # cachy-vm, key auth already works
+    cd ~/Projects/mango-lua           # rsync'd from the host, not a clone
+    export PATH="$HOME/.local/bin:$PATH"
+
+The guest has **no network**, so anything it needs must be copied from the
+host. `grim` and `wlr-randr` were copied that way into `~/.local/bin`; both
+are CachyOS x86_64 like the host and every shared library resolved. `sudo`
+needs a password there, so nothing can be installed without the operator.
+
+A `mango-lua` session is already running on the guest, started by plasmalogin
+on seat0, and it holds DRM master. That is why the guest work nests inside it
+rather than taking the display. Do not stop that session without asking.
 
 ## How to verify anything here
 

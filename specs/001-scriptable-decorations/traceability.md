@@ -32,7 +32,7 @@ executes it.
 | FR-016 | Over-content decorations hidden while fullscreen | l2-canvas G5 | Observed. |
 | FR-017 | Named shape vocabulary | l3-shape G1, G2; l1-vendor G5 | Observed. The count is measured at load time, not written down. |
 | FR-018 | Translate, scale, rotate a shape | l3-lua G8 | Observed. `deco-lua.sh:225` asserts `cr:transform` moved a rectangle down by exactly 10 logical pixels. |
-| FR-019 | Redraw when display scale changes | none | **Reviewed, never observed.** Implemented at `src/draw/canvas.c:151`, where `scale != canvas->scale` forces re-rasterisation. The headless backend renders at 1.0 only, so no gate can drive a scale change. Needs the guest. |
+| FR-019 | Redraw when display scale changes | guest G2, G3, G4 | **Observed on the guest.** Scale 1 to 2 took the paint count 1 to 5; fractional 2 to 1.5 took it 5 to 8. A control commit that does not touch scale repaints nothing, and `--mutate noscale` holds the scale still and fails. Not reachable on the host: headless renders at 1.0 only. |
 | FR-020 | Follow motion without per-frame user code | l4-motion G6 | Observed. The node stretches; the paint callback does not run. |
 | FR-021 | Reach correct appearance after motion settles | l4-motion G4; l5-polish G8 | Observed, from all four motion-end paths. The fourth was found during the work and was not in the task list. |
 | FR-022 | Configurable duration, easing, bounded delay | l4-motion G1, G3; l5-polish G2 | Observed. The delay gates before easing, which matters because the curve never returns zero. |
@@ -44,14 +44,34 @@ executes it.
 | FR-028 | Border appearance per window and per tag from events | l2-config G5; l2-hook G7 | Observed. `set_config` reaches live windows; `on_rule` merges field by field. |
 | FR-029 | Accept future pointer declarations, reject clearly | l3-lua G7 | Observed. `on_click`/`on_enter`/`on_leave` are accepted and rejected by name. |
 
-## The two requirements that are not fully observed
+## The requirement that was not observed, and now is
 
-**FR-019 is reviewed, not observed.** The code path exists and is short enough
-to read with confidence, but reading is not running. The headless backend
-renders at scale 1.0 and wlroots 0.20 ignores `WLR_HEADLESS_OUTPUT_SIZE`, so
-neither a fractional scale nor a scale *change* can be produced on the host.
-This is the single largest verification gap in the feature and it needs the
-libvirt guest with a second output.
+**FR-019 was reviewed, not observed, until the guest was booted.** The code
+path existed and was short enough to read with confidence, but reading is not
+running. That is now closed. `tools/probe/scale-redraw.sh` drives the wayland
+backend nested inside a running compositor, where wlr-output-management sets
+scale at runtime, and counts paint-callback invocations. The paint count is
+the right observable: a buffer stretched to the new scale looks almost the
+same as one re-rasterised at it, so pixels cannot separate the two.
+
+The measurements, from `.agents/gates/guest.md`:
+
+```
+control: an output commit that does not change scale   paints 1 -> 1
+scale 1 -> 2                                           paints 1 -> 5
+scale 2 -> 1.5  (fractional, previously unreachable)   paints 5 -> 8
+--mutate noscale, holding the scale still              paints 1 -> 1, run fails
+```
+
+The control is what makes the second line mean anything, and the scale change
+deliberately goes through wlr-output-management rather than a config reload: a
+reload destroys and recreates every decoration, so it would have repainted
+whether or not scale mattered.
+
+Multi-monitor at mixed DPI is observed too. Two outputs, WL-1 at scale 1
+beside WL-2 at scale 2, and a decoration follows its window across. That gate
+claims only the follow, not a scale attribution, because the `samescale`
+mutation showed a move between equal-scale displays also repaints.
 
 **FR-006 is half observed.** Startup rejection works and is measured:
 

@@ -94,9 +94,16 @@ compositor. That needed manual repair and is why the harness sets `HOME`.
 
 Every item here is a real gap, not a formality.
 
-**Fractional output scale.** The headless backend renders at 1.0 and all three
-of the operator's displays are 1.0. Every scale-related requirement in this
-feature is reasoned and **never observed**. This is the largest single gap.
+**Fractional output scale is now observed, on the guest.** It was the largest
+single gap in this feature for its whole life, because the headless backend
+renders at 1.0 and wlroots 0.20 ignores `WLR_HEADLESS_OUTPUT_SIZE`. With the
+libvirt guest booted, `tools/probe/scale-redraw.sh` nests the compositor in a
+running session, sets scale through wlr-output-management, and counts paint
+callbacks: scale 1 to 2 took paints 1 to 5, and fractional 2 to 1.5 took them
+5 to 8, against a control commit that changed no scale and repainted nothing.
+Mixed-DPI multi-monitor is covered as well. See `.agents/gates/guest.md`.
+What the guest still does not settle is SC-006 frame timing, which a virtio-gpu
+VM cannot measure credibly, and real input devices.
 
 **Multi-monitor.** One headless output. `client_border_state()` returns NORMAL
 for a window on an unselected monitor, the paint budget resets per

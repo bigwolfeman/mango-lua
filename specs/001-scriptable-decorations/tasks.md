@@ -40,8 +40,11 @@ geometry from `mmsg get all-clients`. The seven-scenario matrix, including an
 Xwayland client, runs in about 30 seconds.
 
 Two limits are real and unchanged. The headless backend renders at scale 1.0
-only, so **every fractional-scale requirement remains reasoned, never
-observed**. Resolution is pinned at 1280x720 because wlroots 0.20 ignores
+only, so at the time this was written **every fractional-scale requirement was
+reasoned, never observed**. That is no longer true: the libvirt guest was
+booted on 2026-09-05 and `tools/probe/scale-redraw.sh` observed both FR-019 and
+fractional scale there, nesting the compositor in a running session. See
+`.agents/gates/guest.md`. The rest of this paragraph still stands. Resolution is pinned at 1280x720 because wlroots 0.20 ignores
 `WLR_HEADLESS_OUTPUT_SIZE`. Real DRM, real input devices and multi-monitor
 still need the guest, and nothing here has exercised them.
 
