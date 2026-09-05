@@ -45,6 +45,7 @@ both forms work.
 | `stretch` | `"none"` `"x"` `"y"` `"both"` | `"none"` | Axes the node may be scaled along instead of repainted. |
 | `min_w`, `min_h` | number | `0` | Below this, stretching is replaced by a repaint. |
 | `settle` | table | `nil` | `{delay=, duration=}`, this decoration's share of the settle clock. |
+| `blur` | `true` or table | `nil` | Backdrop blur behind this decoration. `{strength=, alpha=, radius=}`, or `true` for the defaults. |
 | `paint` | function | required | `paint(cr, w, h, state)`. |
 
 A `layer = "above"` decoration is hidden while its window is fullscreen, and it
@@ -207,6 +208,51 @@ rendered as black is invisible in a screenshot.
 Installed at `<prefix>/share/mango/lua/deco/`, already on `package.path`. Your
 own `~/.config/mango/lua/deco.lua` would shadow it: the user directory is
 searched first.
+
+## Backdrop blur
+
+A decoration can have the screen behind it blurred, which is the difference
+between glass and mere translucency.
+
+```lua
+mango.deco.attach(c.handle, {
+    anchor = "top", extent = 5,
+    blur = { strength = 1.0, alpha = 0.9, radius = 3 },
+    paint = function(cr, w, h, state) ... end,
+})
+```
+
+`blur = true` takes the defaults: strength 1, alpha 1, radius 0.
+
+| Key | Range | Meaning |
+|---|---|---|
+| `strength` | 0..1 | How much of the blurred result is used. 0 is no blur. |
+| `alpha` | 0..1 | Opacity of the blurred layer. |
+| `radius` | 0..200 | Corner radius of the blurred region, in logical pixels. |
+
+Out-of-range values are refused, not clamped, and an unknown key is refused,
+the same way `settle` behaves. A script that asks for `alpha = 3` and silently
+gets 1 has no way to learn that from Lua.
+
+**Your paint callback cannot do this itself.** Cairo is handed the
+decoration's own surface and can never sample what is behind it, so a paint
+function can produce translucency and a lit edge but never a frosted pane.
+The blur is a separate `wlr_scene_blur` node that the compositor places
+directly beneath the decoration; scenefx has no blur setting for a
+`wlr_scene_buffer`, which is what a decoration is.
+
+The blurred region follows where the decoration *is*, not the size its pixels
+were last drawn at. Those differ while a decoration is being stretched between
+repaints, and blurring the drawn size there would frost the wrong strip of
+screen.
+
+Blur does not depend on the `blur` config key. That key gates per-window and
+per-layer blur; the scene-wide blur parameters (`blur_params_radius`,
+`blur_params_num_passes` and the rest) are applied at startup regardless, and
+those are what this samples.
+
+Each blurred decoration costs a scene node and a position and size update per
+frame, which is why it is opt-in rather than always on.
 
 ## Motion: the settle
 

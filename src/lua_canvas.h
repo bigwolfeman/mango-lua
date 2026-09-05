@@ -1074,6 +1074,108 @@ static int lua_deco_optint(lua_State *LL, int idx, const char *key,
  * An unrecognised key is refused too. That is the failure this whole binding
  * exists to repair: a field that looks accepted and does nothing.
  */
+/*
+ * `blur = true`, or `blur = {strength=, alpha=, radius=}`.
+ *
+ * Backdrop blur is what separates glass from mere translucency, and a paint
+ * callback cannot produce it: Cairo is handed the decoration's own surface and
+ * can never sample what is behind it. scenefx supplies it as a wlr_scene_blur
+ * NODE, and there is no blur setter for a wlr_scene_buffer, which is what a
+ * decoration is. So asking for blur here adds a node underneath; see
+ * decoration_attach().
+ *
+ * Ranges are refused rather than clamped, for the reason settle gives: a
+ * script that asks for alpha 3 and silently gets 1 has no way to find out.
+ */
+static const char *lua_deco_read_blur(lua_State *LL, int idx,
+                                      DecorationSpec *spec) {
+    lua_getfield(LL, idx, "blur");
+    if (lua_isnil(LL, -1)) {
+        lua_pop(LL, 1);
+        return NULL;
+    }
+    if (lua_isboolean(LL, -1)) {
+        spec->blur = lua_toboolean(LL, -1);
+        lua_pop(LL, 1);
+        spec->blur_strength = 1.0f;
+        spec->blur_alpha = 1.0f;
+        spec->blur_radius = 0;
+        return NULL;
+    }
+    if (!lua_istable(LL, -1)) {
+        lua_pop(LL, 1);
+        return "blur: expected true, or a table of {strength=, alpha=, "
+               "radius=}";
+    }
+
+    const int t = lua_gettop(LL);
+    const char *err = NULL;
+
+    lua_pushnil(LL);
+    while (!err && lua_next(LL, t)) {
+        /* lua_type, not lua_isstring: lua_tostring on a number key would
+         * convert it in place and break the lua_next walk. */
+        const char *k =
+            lua_type(LL, -2) == LUA_TSTRING ? lua_tostring(LL, -2) : NULL;
+        if (!k)
+            err = "blur: keys must be strings; expected strength, alpha or "
+                  "radius";
+        else if (strcmp(k, "strength") != 0 && strcmp(k, "alpha") != 0 &&
+                 strcmp(k, "radius") != 0)
+            err = "blur: unknown key; expected strength, alpha or radius";
+        lua_pop(LL, 1);
+        if (err)
+            lua_pop(LL, 1);
+    }
+    if (err) {
+        lua_pop(LL, 1);
+        return err;
+    }
+
+    double strength = 1.0, alpha = 1.0, radius = 0.0;
+    lua_getfield(LL, t, "strength");
+    if (!lua_isnil(LL, -1)) {
+        if (!lua_isnumber(LL, -1)) {
+            lua_pop(LL, 2);
+            return "blur.strength: expected a number";
+        }
+        strength = lua_tonumber(LL, -1);
+    }
+    lua_pop(LL, 1);
+    lua_getfield(LL, t, "alpha");
+    if (!lua_isnil(LL, -1)) {
+        if (!lua_isnumber(LL, -1)) {
+            lua_pop(LL, 2);
+            return "blur.alpha: expected a number";
+        }
+        alpha = lua_tonumber(LL, -1);
+    }
+    lua_pop(LL, 1);
+    lua_getfield(LL, t, "radius");
+    if (!lua_isnil(LL, -1)) {
+        if (!lua_isnumber(LL, -1)) {
+            lua_pop(LL, 2);
+            return "blur.radius: expected a number";
+        }
+        radius = lua_tonumber(LL, -1);
+    }
+    lua_pop(LL, 1);
+    lua_pop(LL, 1);
+
+    if (!(strength >= 0.0 && strength <= 1.0))
+        return "blur.strength: must be between 0 and 1";
+    if (!(alpha >= 0.0 && alpha <= 1.0))
+        return "blur.alpha: must be between 0 and 1";
+    if (!(radius >= 0.0 && radius <= 200.0))
+        return "blur.radius: must be between 0 and 200";
+
+    spec->blur = true;
+    spec->blur_strength = (float)strength;
+    spec->blur_alpha = (float)alpha;
+    spec->blur_radius = (int32_t)radius;
+    return NULL;
+}
+
 static const char *lua_deco_read_settle(lua_State *LL, int idx,
                                         DecorationSpec *spec) {
     lua_getfield(LL, idx, "settle");
@@ -1228,6 +1330,10 @@ static int lua_api_deco_attach(lua_State *LL) {
     const char *settle_err = lua_deco_read_settle(LL, 2, &spec);
     if (settle_err)
         return lua_deco_fail(LL, settle_err);
+
+    const char *blur_err = lua_deco_read_blur(LL, 2, &spec);
+    if (blur_err)
+        return lua_deco_fail(LL, blur_err);
 
     spec.extent = lua_deco_optint(LL, 2, "extent", 0);
     spec.standoff = lua_deco_optint(LL, 2, "standoff", 0);

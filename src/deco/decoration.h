@@ -67,6 +67,16 @@ typedef struct {
 	int32_t settle_delay;
 	int32_t settle_duration;
 
+	/* Backdrop blur. A decoration is a wlr_scene_buffer and scenefx has no
+	 * blur setter for one, so blur is a separate wlr_scene_blur node placed
+	 * directly beneath this decoration's buffer. Requesting it costs a node
+	 * and a per-frame position/size, which is why it is opt-in rather than
+	 * something every decoration carries. */
+	bool blur;
+	float blur_strength; /* 0 disables; scenefx clamps the useful range */
+	float blur_alpha;
+	int32_t blur_radius; /* corner radius of the blurred region */
+
 	MangoCanvasPaintFn paint_fn; /* required; called with the Decoration * */
 	void *user;					 /* stored on d->user, opaque here */
 } DecorationSpec;
@@ -77,6 +87,13 @@ typedef struct Decoration {
 	/* Owned, unlike the one MangoCairoNode borrows: this struct creates the
 	 * scene buffer, so this struct destroys it. */
 	struct wlr_scene_buffer *scene_buffer;
+	/* Owned like scene_buffer, and NULL unless the attach asked for blur.
+	 * Sits immediately below scene_buffer in the same tree, so it blurs what
+	 * is behind the decoration and the Cairo pixels composite over the
+	 * result. Kept in step with `placed` rather than with the paint size: the
+	 * blur samples the screen, so it must follow where the decoration IS, not
+	 * the size its pixels were last drawn at. */
+	struct wlr_scene_blur *blur;
 	MangoCanvas canvas;
 
 	DecoAnchor anchor;
@@ -172,6 +189,11 @@ static void decoration_destroy(Decoration *d) {
 	 * locked keeps reading valid pixels until it lets go. */
 	mango_canvas_finish(&d->canvas);
 
+	if (d->blur) {
+		wlr_scene_node_destroy(&d->blur->node);
+		d->blur = NULL;
+	}
+
 	if (d->scene_buffer) {
 		wlr_scene_node_destroy(&d->scene_buffer->node);
 		d->scene_buffer = NULL;
@@ -249,6 +271,20 @@ static Decoration *decoration_attach(Client *c, const DecorationSpec *spec) {
 	d->settle_override = spec->settle_override;
 	d->settle_delay = spec->settle_delay;
 	d->settle_duration = spec->settle_duration;
+	if (spec->blur) {
+		/* Created after scene_buffer, so it lands above it, and explicitly
+		 * placed below. Not lower_to_bottom: the tree is shared with the
+		 * client's other decorations of the same layer, and dropping to the
+		 * bottom would put this blur under all of them. */
+		d->blur = wlr_scene_blur_create(parent, 0, 0);
+		if (d->blur) {
+			wlr_scene_node_place_below(&d->blur->node, &d->scene_buffer->node);
+			wlr_scene_blur_set_strength(d->blur, spec->blur_strength);
+			wlr_scene_blur_set_alpha(d->blur, spec->blur_alpha);
+			wlr_scene_blur_set_corner_radius(d->blur, spec->blur_radius);
+			wlr_scene_node_set_enabled(&d->blur->node, false);
+		}
+	}
 	d->paint_ref = DECO_PAINT_REF_NONE;
 	d->generation = ++deco_generation_counter;
 	d->user = spec->user;
@@ -388,6 +424,10 @@ static void decoration_set_enabled(Decoration *d, bool enabled) {
 		return;
 	d->placed_enabled = enabled;
 	wlr_scene_node_set_enabled(&d->scene_buffer->node, enabled);
+	/* A blur left enabled under a hidden decoration keeps blurring a strip of
+	 * screen with nothing drawn over it, which reads as a smear. */
+	if (d->blur)
+		wlr_scene_node_set_enabled(&d->blur->node, enabled);
 }
 
 /* Per-frame ceiling on script paint calls, FR-024. Reset once per rendermon()
@@ -567,6 +607,8 @@ static void decoration_draw(Decoration *d, struct wlr_box place,
 
 	if (repainted || d->placed.x != vis.x || d->placed.y != vis.y) {
 		wlr_scene_node_set_position(&d->scene_buffer->node, vis.x, vis.y);
+		if (d->blur)
+			wlr_scene_node_set_position(&d->blur->node, vis.x, vis.y);
 		d->placed.x = vis.x;
 		d->placed.y = vis.y;
 	}
@@ -608,6 +650,12 @@ static void decoration_draw(Decoration *d, struct wlr_box place,
 	if (repainted || d->placed.width != vis.width ||
 		d->placed.height != vis.height) {
 		wlr_scene_buffer_set_dest_size(d->scene_buffer, vis.width, vis.height);
+		/* The visible box, not the drawn box. While a decoration is being
+		 * stretched between repaints its pixels are the wrong size but the
+		 * region of screen it covers is vis, and that is what has to be
+		 * blurred. */
+		if (d->blur)
+			wlr_scene_blur_set_size(d->blur, vis.width, vis.height);
 		d->placed.width = vis.width;
 		d->placed.height = vis.height;
 	}

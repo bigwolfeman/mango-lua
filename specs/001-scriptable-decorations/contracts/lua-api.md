@@ -130,6 +130,7 @@ Gate: `tools/probe/hook-resize.sh`.
 | `min_w`, `min_h` | number | `0` | Below this, stretching is replaced by a repaint. |
 | `paint` | function | required | `paint(cr, w, h, state)`. See §4. |
 | `settle` | table | `nil` | `{delay=, duration=}`, overriding the global settle keys for this decoration alone. `curve` is refused, see below. |
+| `blur` | `true` or table | `nil` | `{strength=, alpha=, radius=}`. Backdrop blur behind the decoration, as a `wlr_scene_blur` node beneath it. Added after the feature shipped; see `.agents/notes/implemented/feature/2026-09-05-deco-backdrop-blur.md`. Out-of-range values and unknown keys are refused. |
 | `on_click`, `on_enter`, `on_leave` | function | `nil` | **Accepted and rejected.** See below. |
 
 **Pointer interaction is not implemented in this release.** These three fields are

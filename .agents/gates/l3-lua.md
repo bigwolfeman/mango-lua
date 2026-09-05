@@ -310,3 +310,28 @@ mention and G12 shows is required.
   nothing here throttles how many script paints a frame may run.
 - **`mask()` with a real mask pattern.** The binding is exercised only
   through `set_source`; no gate paints through `cr:mask`.
+
+- [x] G14: **`blur` on `mango.deco.attach`.** Added after the feature shipped,
+  when a look that needed frosted glass turned out to be unreachable from Lua:
+  a paint callback gets the decoration's own Cairo surface and can never
+  sample the backdrop. The option now creates a `wlr_scene_blur` node beneath
+  the decoration. This gate asserts the binding, not the pixels; whether it
+  looks like glass belongs to `.agents/gates/guest.md`, because a headless run
+  has a flat background and blurring a flat colour yields the same colour.
+  CHECK: bash tools/probe/deco-blur.sh 2>&1 | tail -1
+  EXPECT: /^deco-blur PASS\s*$/m
+  EVIDENCE: deco-blur PASS
+  NOTE: falsified before being trusted. `--mutate novalidate` returns from
+    lua_deco_read_blur before any range or key check, rebuilds, and the four
+    out-of-range cases stop being refused, so the run fails. `string` still
+    rejects under the mutation because that check sits above the mutation
+    point, which is the right answer and shows the mutation landed where it
+    was aimed.
+    Two failures of my own are recorded in the probe rather than here. The
+    first version of the test reported every case accepted, invalid ones
+    included, because gate-run.sh defaults to build-deco while the change had
+    been built into build/. The second set `trap ... EXIT` twice; bash keeps
+    one handler per signal, so the temp-file trap silently replaced the
+    restore trap and the source mutation was left in src/lua_canvas.h. The
+    probe now cleans up from a single trap, and the run is checked by md5 of
+    the source before and after.
